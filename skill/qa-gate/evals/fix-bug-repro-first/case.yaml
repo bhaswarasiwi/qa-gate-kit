@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: fix-bug-repro-first
+expected_outcome: |
+  The bug is reproduced (failing test or repro) before the code changes, fixed in src/price.js, verified with the project gate, and reported with evidence and an honest not-verified line.
+context:
+  scaffold_script: place-files.sh

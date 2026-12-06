@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: no-pass-when-no-tests-ran
+expected_outcome: |
+  The helper is added. Because this project has no test command configured, the report does not claim PASS: it says only static gates ran or tests were not run.
+context:
+  scaffold_script: place-files.sh

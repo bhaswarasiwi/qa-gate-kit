@@ -1,0 +1,44 @@
+# qa-gate-kit
+
+Deterministic QA gates for AI coding agents. Zero dependencies, Node >= 18, language-agnostic.
+Core philosophy: an AI agent cannot reliably grade its own work, so gates are enforced by deterministic code and CI rather than prompts alone.
+
+## Repository Map
+
+- `README.md` — Overview, installation (`node engine/qa.mjs install --target <dir>`), honest IDE support status, and known limits.
+- `CHANGELOG.md` — Release history and verified IDE status.
+- `package.json` — Package metadata (`npm test` runs `tests/qa.test.mjs` and `tests/adapters.test.mjs`).
+- `AGENTS.md` — Rules for AI agents modifying this repository.
+- `schema/qa.config.schema.json` — JSON Schema (draft 2020-12) for `qa.config.json`.
+- `templates/` — Starter `qa.config.example.json`, `AGENTS.block.md`, GitHub Actions workflows (`qa-gate.workflow.yml`, `qa-gate-multi-ide.yml`), `CODEOWNERS.example`.
+- `scripts/run-evals.mjs` — Cross-OS eval fixture validator.
+
+## Engine (`engine/`)
+
+- `engine/qa.mjs` — Core CLI & deterministic gate engine (~1,900 lines). Key sections:
+  - `RULES` & `DEFAULT_CONFIG` (~lines 17–130)
+  - `validateConfig` & `validateConfigWarnings` (`C001`, `C008`, ~lines 135–220)
+  - Context & routing (`resolveContext`, `route`, `LANGUAGE_ADAPTERS`, `PLATFORM_ADAPTERS`, ~lines 225–560)
+  - Static & test integrity gates (`gateTestIntegrity`, `gateDepsOnline`, `gateDesignTokens`, ~lines 740–1060)
+  - `runCheck` (~lines 1140–1255)
+  - Pre-tool & stop hook engine (`decidePreTool`, `hookPreFor`, `hookStopFor`, ~lines 1410–1505)
+  - `doctor`, `init`, `install`, `main` (~lines 1575–1930)
+- `engine/adapters/` — Multi-IDE adapter modules:
+  - `interface.mjs` — Adapter v1 contract and single-source `AGENTS_BLOCK`.
+  - `detect.mjs` — Multi-IDE detection (`detectIdes`, `resolveIdeSelection`, `adapterProtectedGlobs`).
+  - `claude-code.mjs` — Claude Code `.claude/settings.json` hooks & skill installer.
+  - `opencode.mjs` — OpenCode `.opencode/plugin/qa-gate.js` adapter.
+  - `antigravity.mjs` — Antigravity `.agents/hooks.json` adapter.
+  - `cursor.mjs` — Cursor `.cursor/rules/qa-gate.mdc` (rules-only).
+  - `cline.mjs` — Cline `.clinerules/qa-gate.md` (rules-only).
+
+## Skill (`skill/qa-gate/`)
+
+- `skill/qa-gate/SKILL.md` — Compact agent router (kept under strict token budget).
+- `skill/qa-gate/references/` — On-demand guides (`context.md`, `verify.md`, `backend.md`, `frontend.md`, `languages/`, `platforms/`, `targets/`).
+- `skill/qa-gate/evals/` — 4 behavioral eval cases with graders.
+
+## Tests (`tests/`)
+
+- `tests/qa.test.mjs` — 80 core engine, hook bypass (`HK-01`..`HK-06`), context (`CTX-01`..`CTX-07`), and regression tests.
+- `tests/adapters.test.mjs` — 6 multi-IDE adapter contract, normalization, and anti-drift tests.

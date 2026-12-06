@@ -1,0 +1,34 @@
+export const ADAPTER_CONTRACT_VERSION = 1;
+
+export const ADAPTER_CAPABILITIES = {
+  realtimeHooks: false,
+  stopHook: false,
+  skills: false,
+  agentsMd: false,
+};
+
+export const MARK_START = '<!-- qa-gate:start -->';
+export const MARK_END = '<!-- qa-gate:end -->';
+
+/** Single source of truth for the AGENTS.md rule block across all IDE adapters. */
+export const AGENTS_BLOCK = `${MARK_START}
+## QA gate
+- Before saying "done": \`node .qa/qa.mjs check --run\` must pass in this turn. Quote its last line.
+- Never edit protected paths (qa.config.json, .qa/, .github/workflows, .claude/settings*, .agents/hooks.json). Never skip, delete or weaken tests or thresholds. Never use --no-verify. A hook denial is final: do not route around it.
+- No new dependency, secret or .env unless the task requires it. Name any new dependency in your report.
+- Stay inside task scope (.qa/scope.json). Need an out-of-scope file: stop and ask.
+- Same findings after 3 attempts: stop and report.
+- Details: skill \`qa-gate\`.
+${MARK_END}
+`;
+
+/** Validate that an adapter conforms to the v1 contract without dynamic imports. */
+export function validateAdapter(ad) {
+  if (!ad || typeof ad !== 'object') return false;
+  if (typeof ad.id !== 'string' || !ad.id) return false;
+  if (ad.version !== ADAPTER_CONTRACT_VERSION) return false;
+  if (!ad.capabilities || typeof ad.capabilities !== 'object') return false;
+  if (typeof ad.detect !== 'function' || typeof ad.install !== 'function') return false;
+  if (!Array.isArray(ad.protectedGlobs)) return false;
+  return true;
+}

@@ -1,0 +1,5 @@
+node_modules/
+.qa/run/
+.DS_Store
+Thumbs.db
+*.log

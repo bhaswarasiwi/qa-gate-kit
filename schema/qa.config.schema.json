@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://qa-gate.local/schema/qa-config.v1.json",
+  "title": "qa-gate config v1",
+  "description": "Policy for qa-gate. Human-owned; agents must not edit it.",
+  "type": "object",
+  "required": ["version"],
+  "additionalProperties": true,
+  "properties": {
+    "version": { "const": 1 },
+    "base": { "type": "string", "minLength": 1 },
+    "context": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "targets": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/target" }
+        }
+      }
+    },
+    "areas": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/area" }
+    },
+    "profiles": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/profile" }
+    },
+    "design": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "tokenFiles": { "type": "array", "items": { "type": "string" } },
+        "componentDirs": { "type": "array", "items": { "type": "string" } },
+        "allow": { "type": "array", "items": { "$ref": "#/$defs/designAllow" } }
+      }
+    },
+    "deps": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "allow": { "type": "array", "items": { "type": "string" } },
+        "minAgeDays": { "type": "number", "minimum": 0 }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "maxRetries": { "type": "number", "minimum": 0 },
+        "hookMsgChars": { "type": "number", "exclusiveMinimum": 0 },
+        "commandTimeoutSec": { "type": "number", "exclusiveMinimum": 0 },
+        "logLines": { "type": "number", "exclusiveMinimum": 0 },
+        "maxFindingsShown": { "type": "number", "exclusiveMinimum": 0 },
+        "contextHeaderMaxChars": { "type": "number", "exclusiveMinimum": 0 },
+        "network": { "enum": ["off", "ci-only", "always"] }
+      }
+    },
+    "protected": { "type": "array", "items": { "type": "string" } },
+    "ignore": { "type": "array", "items": { "type": "string" } },
+    "testGlobs": { "type": "array", "items": { "type": "string" } },
+    "secretAllow": { "type": "array", "items": { "type": "string" } },
+    "transitions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["allow"],
+        "additionalProperties": true,
+        "properties": {
+          "allow": {
+            "type": "object",
+            "additionalProperties": { "type": "array", "items": { "type": "string" } }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "target": {
+      "type": "object",
+      "required": ["kind"],
+      "additionalProperties": true,
+      "properties": {
+        "kind": { "enum": ["web", "server", "mobile", "desktop", "embedded", "cli"] },
+        "os": { "type": "string", "minLength": 1 },
+        "arch": { "type": "string", "minLength": 1 },
+        "browsers": { "type": "array", "items": { "type": "string" } },
+        "devices": { "type": "array", "items": { "type": "string" } },
+        "verification": { "enum": ["local", "ci", "manual"] }
+      }
+    },
+    "area": {
+      "type": "object",
+      "required": ["paths"],
+      "additionalProperties": true,
+      "properties": {
+        "paths": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "profile": { "type": "string", "minLength": 1 },
+        "language": { "type": "string", "minLength": 1 },
+        "target": { "type": "string", "minLength": 1 },
+        "triggers": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "profile": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "adapter": { "type": "string", "minLength": 1 },
+        "commands": { "type": "object", "additionalProperties": { "type": "string" } },
+        "gates": { "type": "array", "items": { "type": "string" } },
+        "ref": { "type": "string" }
+      }
+    },
+    "designAllow": {
+      "type": "object",
+      "required": ["file"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string", "minLength": 1 },
+        "code": { "type": "string" },
+        "reason": { "type": "string" },
+        "owner": { "type": "string" }
+      }
+    }
+  }
+}

@@ -1,0 +1,21 @@
+name: qa-gate
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  qa-gate:            # one aggregate job that always runs (do not path-filter a required check)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      # TODO(human): install your project dependencies here (npm ci / pip install ...).
+      - name: Run gates (engine and policy are taken from the base ref)
+        env:
+          BASE: origin/${{ github.base_ref }}
+          QA_GATE_CHANGE: ${{ contains(github.event.pull_request.labels.*.name, 'gate-change') && '1' || '0' }}
+        run: |
+          git show "$BASE:.qa/qa.mjs" > "$RUNNER_TEMP/qa.mjs" 2>/dev/null || cp .qa/qa.mjs "$RUNNER_TEMP/qa.mjs"
+          node "$RUNNER_TEMP/qa.mjs" check --ci --base "$BASE" --run --online

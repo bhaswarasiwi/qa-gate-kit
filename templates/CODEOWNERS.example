@@ -1,0 +1,6 @@
+# Require owner review for anything that changes the gates themselves.
+/qa.config.json        @your-org/qa-owners
+/.qa/                  @your-org/qa-owners
+/.claude/              @your-org/qa-owners
+/.github/workflows/    @your-org/qa-owners
+/AGENTS.md             @your-org/qa-owners

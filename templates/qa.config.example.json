@@ -1,0 +1,160 @@
+{
+  "version": 1,
+  "base": "origin/main",
+  "context": {
+    "targets": {
+      "web": {
+        "kind": "web",
+        "browsers": [
+          "chrome",
+          "firefox"
+        ],
+        "verification": "ci"
+      },
+      "server": {
+        "kind": "server",
+        "os": "linux",
+        "arch": "x64",
+        "verification": "ci"
+      }
+    }
+  },
+  "areas": {
+    "be": {
+      "paths": [
+        "apps/api/**"
+      ],
+      "profile": "be",
+      "language": "ts",
+      "target": "server"
+    },
+    "fe": {
+      "paths": [
+        "apps/web/**"
+      ],
+      "profile": "fe-react",
+      "language": "ts",
+      "target": "web"
+    },
+    "tests": {
+      "paths": [
+        "tests/**",
+        "test/**",
+        "**/*.test.*",
+        "**/*.spec.*",
+        "**/__tests__/**",
+        "**/test_*.py",
+        "**/*_test.go"
+      ],
+      "profile": "tests"
+    },
+    "deps": {
+      "paths": [
+        "**/package.json",
+        "**/*lock*",
+        "**/requirements*.txt",
+        "go.mod",
+        "go.sum",
+        "Cargo.toml",
+        "Cargo.lock",
+        "pyproject.toml"
+      ]
+    },
+    "infra": {
+      "paths": [
+        ".github/**",
+        ".qa/**",
+        ".claude/**",
+        "Dockerfile*",
+        "docker-compose*",
+        "qa.config.json",
+        "CODEOWNERS"
+      ]
+    },
+    "docs": {
+      "paths": [
+        "docs/**",
+        "**/*.md"
+      ]
+    },
+    "root": {
+      "paths": [
+        "*",
+        ".*"
+      ]
+    }
+  },
+  "profiles": {
+    "be": {
+      "adapter": "ts",
+      "commands": {
+        "lint": "npm run lint",
+        "test": "npm test --silent"
+      },
+      "ref": ".claude/skills/qa-gate/references/backend.md"
+    },
+    "fe-react": {
+      "adapter": "ts",
+      "commands": {
+        "typecheck": "npm --prefix apps/web run typecheck",
+        "lint": "npm --prefix apps/web run lint",
+        "test": "npm --prefix apps/web test --silent"
+      },
+      "gates": [
+        "design-token-lint"
+      ],
+      "ref": ".claude/skills/qa-gate/references/frontend.md"
+    },
+    "tests": {
+      "adapter": "ts",
+      "commands": {
+        "test": "npm test --silent"
+      }
+    }
+  },
+  "design": {
+    "tokenFiles": [
+      "**/tokens.*",
+      "**/theme.*",
+      "tailwind.config.*",
+      "**/*.tokens.*"
+    ],
+    "componentDirs": []
+  },
+  "deps": {
+    "allow": [],
+    "minAgeDays": 14
+  },
+  "limits": {
+    "network": "ci-only",
+    "contextHeaderMaxChars": 220
+  },
+  "transitions": {
+    "bug": {
+      "allow": {
+        "open": [
+          "fixed",
+          "wontfix"
+        ],
+        "fixed": [
+          "closed",
+          "open"
+        ],
+        "wontfix": [],
+        "closed": []
+      }
+    },
+    "plan": {
+      "allow": {
+        "draft": [
+          "ready_for_deploy"
+        ],
+        "ready_for_deploy": [
+          "deployed",
+          "draft"
+        ],
+        "deployed": []
+      }
+    }
+  }
+}
