@@ -1091,3 +1091,9 @@ test('F1.8: upgrade from 0.2.0 layout stays idempotent and doctor passes', () =>
   const rows = qa.doctor(cwd);
   assert.equal(rows.filter((r) => r.status === 'FAIL').length, 0, JSON.stringify(rows));
 });
+
+test('gateWaivers skips markdown docs (no C003 false positive on skill references)', () => {
+  const cfg = qa.mergeConfig();
+  const md = [{ path: '.claude/skills/qa-gate/references/languages/ts.md', status: 'A', added: [{ n: 1, text: 'Do not use qa-ignore' }], removed: [] }];
+  assert.deepEqual(qa.gateWaivers(md, cfg, {}), []);
+});

@@ -1071,7 +1071,7 @@ function allowedDesignCodes(file, cfg) {
 export function gateWaivers(files, cfg, ctx) {
   const out = [];
   for (const f of files) {
-    if (f.status === 'D' || matchAny(f.path, cfg.ignore)) continue;
+    if (f.status === 'D' || /\.md$/i.test(f.path) || matchAny(f.path, cfg.ignore)) continue;
     for (const l of f.added) {
       if (/\bqa-ignore\b/.test(l.text)) out.push(finding('C003', f.path, 'inline qa-ignore is not a waiver; use design.allow', l.n, ctx));
     }
