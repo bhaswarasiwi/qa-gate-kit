@@ -2,9 +2,9 @@
 
 **Deterministic QA agent skill & guardrails for AI coding agents (Claude Code, OpenCode, Antigravity, Cursor, Cline). Ultra-low context (~240 tokens/turn) with zero-LLM gate execution.**
 
-[![tests](https://github.com/bhaswarasiwi/qa-gaterail/actions/workflows/test.yml/badge.svg)](https://github.com/bhaswarasiwi/qa-gaterail/actions/workflows/test.yml)
+[![tests](https://github.com/bhaswarasiwi/qa-gaterail/actions/workflows/test.yml/badge.svg?branch=master)](https://github.com/bhaswarasiwi/qa-gaterail/actions/workflows/test.yml)
 [![Node](https://img.shields.io/badge/node-%E2%89%A518-brightgreen)](https://nodejs.org)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
+[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm--Noncommercial--1.0.0-blue)](./LICENSE)
 
 > *If a tool does not state its limits, assume it has not found them yet.*
 
@@ -153,13 +153,13 @@ qa-gate-kit/
 
 ---
 
-## Contributing & Maintenance
+## Maintenance & Issues
 
+- **Single-maintainer repository:** This project is maintained solely by the author; external Pull Requests are not accepted.
 - **Bug reports & bypasses:** If you find a shell bypass or false positive, please open an **Issue** with the exact command/diff and expected behavior.
-- **Pull requests:** External PRs are reviewed at the maintainer's discretion. All changes must keep `npm test` (`86/86`) and `node scripts/run-evals.mjs` green without weakening existing tests or exceeding skill token budgets.
 
 ---
 
 ## License
 
-MIT — see [LICENSE](./LICENSE).
+[PolyForm Noncommercial 1.0.0](./LICENSE) — free to use, study, and run for non-commercial purposes. Commercial use, paid services, or resale requires separate written permission from the author.
