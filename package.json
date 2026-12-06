@@ -3,7 +3,20 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Deterministic QA gates for AI coding agents. Zero dependencies.",
+  "license": "MIT",
+  "description": "Deterministic QA agent skill & guardrails for AI coding agents (Claude Code, OpenCode, Antigravity, Cursor, Cline). Ultra-low context (~240 tokens/turn) with zero-LLM gate execution.",
+  "keywords": [
+    "ai-agents",
+    "qa",
+    "quality-gate",
+    "guardrails",
+    "agent-skills",
+    "claude-code",
+    "opencode",
+    "antigravity",
+    "cursor",
+    "cline"
+  ],
   "engines": { "node": ">=18" },
   "scripts": { "test": "node --test tests/qa.test.mjs tests/adapters.test.mjs" }
 }
