@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 export const ADAPTER_CONTRACT_VERSION = 1;
 
 export const ADAPTER_CAPABILITIES = {
@@ -13,7 +16,9 @@ export const MARK_END = '<!-- qa-gate:end -->';
 /** Single source of truth for the AGENTS.md rule block across all IDE adapters. */
 export const AGENTS_BLOCK = `${MARK_START}
 ## QA gate
-- Before saying "done": \`node .qa/qa.mjs check --run\` must pass in this turn. Quote its last line.
+- Before saying "done": \`node .qa/qa.mjs check --run\` must pass in this turn.
+  If it fails, read \`.qa/run/last-check.txt\` for details, fix the cause, re-run.
+  Quote the final PASS line.
 - Never edit protected paths (qa.config.json, .qa/, .github/workflows, .claude/settings*, .agents/hooks.json). Never skip, delete or weaken tests or thresholds. Never use --no-verify. A hook denial is final: do not route around it.
 - No new dependency, secret or .env unless the task requires it. Name any new dependency in your report.
 - Stay inside task scope (.qa/scope.json). Need an out-of-scope file: stop and ask.
@@ -21,6 +26,18 @@ export const AGENTS_BLOCK = `${MARK_START}
 - Details: skill \`qa-gate\`.
 ${MARK_END}
 `;
+
+export const hookCommand = (script, ide = null) => (ide ? `node ${script} --ide ${ide}` : `node ${script}`);
+
+/** Copy skill directory into target repo, excluding evals/ fixtures. */
+export function copySkillDir(src, dst) {
+  if (!src || !fs.existsSync(src)) return false;
+  fs.cpSync(src, dst, {
+    recursive: true,
+    filter: (p) => !p.includes(`${path.sep}evals${path.sep}`) && !p.endsWith(`${path.sep}evals`) && !p.includes('/evals/') && !p.endsWith('/evals'),
+  });
+  return true;
+}
 
 /** Validate that an adapter conforms to the v1 contract without dynamic imports. */
 export function validateAdapter(ad) {

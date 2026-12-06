@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { ADAPTER_CONTRACT_VERSION, AGENTS_BLOCK, MARK_START, MARK_END } from './interface.mjs';
+import { ADAPTER_CONTRACT_VERSION, AGENTS_BLOCK, MARK_START, MARK_END, hookCommand, copySkillDir } from './interface.mjs';
 
 export { AGENTS_BLOCK };
 
@@ -8,9 +8,11 @@ const readText = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { ret
 const readJson = (p) => { const t = readText(p); if (t == null) return null; try { return JSON.parse(t); } catch { return undefined; } };
 
 export const HOOKS = {
-  PreToolUse: [{ matcher: 'Edit|Write|MultiEdit|NotebookEdit|Bash', hooks: [{ type: 'command', command: 'node .qa/qa.mjs hook pre-tool', timeout: 10 }] }],
-  Stop: [{ hooks: [{ type: 'command', command: 'node .qa/qa.mjs hook stop', timeout: 600 }] }],
+  PreToolUse: [{ matcher: 'Edit|Write|MultiEdit|NotebookEdit|Bash', hooks: [{ type: 'command', command: hookCommand('.qa/qa.mjs hook pre-tool', 'claude-code'), timeout: 10 }] }],
+  Stop: [{ hooks: [{ type: 'command', command: hookCommand('.qa/qa.mjs hook stop', 'claude-code'), timeout: 600 }] }],
 };
+
+export const WORKFLOW_V020_HASH = '44fa993d22d3aa17a80d29d1e2dfe2d0e85bbec6';
 
 export const WORKFLOW = `name: qa-gate
 on:
@@ -32,7 +34,7 @@ jobs:
           QA_GATE_CHANGE: \${{ contains(github.event.pull_request.labels.*.name, 'gate-change') && '1' || '0' }}
         run: |
           git show "$BASE:.qa/qa.mjs" > "$RUNNER_TEMP/qa.mjs" 2>/dev/null || cp .qa/qa.mjs "$RUNNER_TEMP/qa.mjs"
-          node "$RUNNER_TEMP/qa.mjs" check --ci --base "$BASE" --run --online
+          node "$RUNNER_TEMP/qa.mjs" check --ci --base "$BASE" --run --online --verbose
 `;
 
 export function mergeSettings(existing) {
@@ -112,8 +114,7 @@ export const claudeCodeAdapter = {
     const existing = readJson(sp);
     if (existing === undefined) did.push('.claude/settings.json is not valid JSON: add hooks manually');
     else { fs.writeFileSync(sp, JSON.stringify(mergeSettings(existing), null, 2) + '\n'); did.push('.claude/settings.json (hooks)'); }
-    if (skillSrc && fs.existsSync(skillSrc)) {
-      fs.cpSync(skillSrc, path.join(cwd, '.claude/skills/qa-gate'), { recursive: true });
+    if (copySkillDir(skillSrc, path.join(cwd, '.claude/skills/qa-gate'))) {
       did.push('.claude/skills/qa-gate/');
     }
     return did;

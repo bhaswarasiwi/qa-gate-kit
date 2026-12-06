@@ -10,7 +10,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { AGENTS_BLOCK, MARK_START, MARK_END } from './adapters/interface.mjs';
-import { claudeCodeAdapter, HOOKS, WORKFLOW, mergeSettings } from './adapters/claude-code.mjs';
+import { claudeCodeAdapter, HOOKS, WORKFLOW, WORKFLOW_V020_HASH, mergeSettings } from './adapters/claude-code.mjs';
 import { IDE_ADAPTERS, detectIdes, resolveIdeSelection, adapterProtectedGlobs } from './adapters/detect.mjs';
 
 export const VERSION = '0.2.0';
@@ -58,7 +58,7 @@ export const RULES = {
   R002: ['error', 'Phase report understates recomputed errors', 'Report is not trusted. CI result wins.'],
   R003: ['error', 'Phase report SHA not in HEAD history', 'Regenerate the report on the current branch.'],
 };
-const CI_UPGRADE = new Set(['S002', 'D001', 'C004', 'C007']);
+const CI_UPGRADE = new Set(['S002', 'D001', 'C002', 'C004', 'C007']);
 
 export function finding(code, file, msg, line, ctx = {}) {
   let sev = RULES[code][0];
@@ -259,17 +259,17 @@ export const PLATFORM_ADAPTERS = {
   win32: {
     id: 'win32', version: 1, shell: 'pwsh', shells: ['pwsh', 'cmd'], pathSep: '\\',
     caseSensitive: false, eol: 'crlf', timeoutMultiplier: 1.5,
-    quote: quoteWin, hookCommand: (script) => `node ${script}`, ref: 'platforms/windows.md',
+    quote: quoteWin, hookCommand: (script, ide = null) => (ide ? `node ${script} --ide ${ide}` : `node ${script}`), ref: 'platforms/windows.md',
   },
   linux: {
     id: 'linux', version: 1, shell: 'bash', shells: ['bash', 'sh'], pathSep: '/',
     caseSensitive: true, eol: 'lf', timeoutMultiplier: 1,
-    quote: quotePosix, hookCommand: (script) => `node ${script}`, ref: 'platforms/linux.md',
+    quote: quotePosix, hookCommand: (script, ide = null) => (ide ? `node ${script} --ide ${ide}` : `node ${script}`), ref: 'platforms/linux.md',
   },
   darwin: {
     id: 'darwin', version: 1, shell: 'zsh', shells: ['zsh', 'bash'], pathSep: '/',
     caseSensitive: false, eol: 'lf', timeoutMultiplier: 1,
-    quote: quotePosix, hookCommand: (script) => `node ${script}`, ref: 'platforms/macos.md',
+    quote: quotePosix, hookCommand: (script, ide = null) => (ide ? `node ${script} --ide ${ide}` : `node ${script}`), ref: 'platforms/macos.md',
   },
 };
 
@@ -409,6 +409,16 @@ function findLanguageMarker(cwd, area, lang, { root = true } = {}) {
   return null;
 }
 
+function isDocOnlyArea(area) {
+  const paths = area.paths ?? [];
+  if (!paths.length) return false;
+  return paths.every((p) => (
+    /\*\*\/\*\.(md|mdx|txt|rst|adoc)$/i.test(p)
+    || /\.(md|mdx|txt|rst|adoc)$/i.test(p)
+    || /(^|\/)(docs?|documentation)(\/|$)/i.test(p)
+  ));
+}
+
 function detectAreaLanguage(cwd, area, files) {
   const counts = {};
   for (const f of files) {
@@ -418,6 +428,7 @@ function detectAreaLanguage(cwd, area, files) {
   }
   const best = Object.entries(counts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0];
   if (best) return { language: best, source: 'detected:changed-files' };
+  if (isDocOnlyArea(area)) return { language: 'unknown', source: 'not-a-code-area' };
   // Prefer a marker located inside the area before a repo-root marker: a Rust
   // workspace can legitimately sit beside a JS tooling package.json.
   for (const lang of Object.keys(LANGUAGE_ADAPTERS)) {
@@ -431,14 +442,41 @@ function detectAreaLanguage(cwd, area, files) {
   return { language: 'unknown', source: 'unknown' };
 }
 
-function detectAreaTarget(area, targets) {
+function detectAreaTarget(area, targets, files = []) {
   if (area.target) return { target: area.target, source: 'qa.config.json' };
   const hay = (area.paths ?? []).join(' ');
-  const guess = /(^|\/)(?:apps\/)?(?:web|frontend|client)(?:\/|$)/.test(hay) ? 'web'
+  const pathGuess = /(^|\/)(?:apps\/)?(?:web|frontend|client)(?:\/|$)/.test(hay) ? 'web'
     : /(^|\/)(?:api|server|backend)(?:\/|$)/.test(hay) ? 'server'
       : null;
-  if (guess && targets[guess]) return { target: guess, source: 'detected:path' };
-  return { target: null, source: 'unknown' };
+  if (pathGuess && targets[pathGuess]) return { target: pathGuess, source: 'detected:path' };
+  for (const f of files) {
+    if (!matchAny(f, area.paths ?? [])) continue;
+    if (/\.(tsx?|jsx?|vue|svelte|css|scss|sass|less|html)$/i.test(f) && targets.web) {
+      return { target: 'web', source: 'detected:changed-files' };
+    }
+    if (/\.(py|go|rs|rb|java|kt|kts|cs|php)$/i.test(f) && targets.server) {
+      return { target: 'server', source: 'detected:changed-files' };
+    }
+  }
+  const targetKeys = Object.keys(targets);
+  const hint = targetKeys.length === 0
+    ? 'define context.targets (e.g. { web: { kind: "web" }, server: { kind: "server" } }) and set areas.<id>.target'
+    : `no target matches; available: ${targetKeys.join(', ')}`;
+  return { target: null, source: 'unknown', hint };
+}
+
+function detectOrphanAreas(cwd, cfg) {
+  const orphans = [];
+  for (const [id, area] of Object.entries(cfg.areas ?? {})) {
+    const paths = area.paths ?? [];
+    const hasAny = paths.some((p) => {
+      const base = String(p).split('*')[0].replace(/\/+$/, '');
+      if (!base) return true;
+      try { return fs.existsSync(path.join(cwd, base)); } catch { return false; }
+    });
+    if (!hasAny) orphans.push(id);
+  }
+  return orphans;
 }
 
 function parseTaskText(text) {
@@ -513,7 +551,7 @@ export function resolveContext(cwd, { cfg, files = [], mode = 'worktree', base, 
   const areas = Object.entries(conf.areas ?? {}).map(([id, a]) => {
     const detected = detectAreaLanguage(cwd, a, files);
     const language = a.language ?? detected.language;
-    const target = detectAreaTarget(a, targetsById);
+    const target = detectAreaTarget(a, targetsById, files);
     const profile = a.profile ?? null;
     const isActive = active ? active.has(id) : true;
     if (isActive) {
@@ -535,6 +573,7 @@ export function resolveContext(cwd, { cfg, files = [], mode = 'worktree', base, 
       profile,
       language,
       target: target.target,
+      targetHint: target.hint ?? null,
       active: active ? active.has(id) : null,
       source: { language: a.language ? 'qa.config.json' : detected.source, target: target.source },
     };
@@ -563,11 +602,32 @@ export function resolveContext(cwd, { cfg, files = [], mode = 'worktree', base, 
     targets,
     capabilities,
     sources,
+    orphanAreas: detectOrphanAreas(cwd, conf),
   };
   const result = { ctx, issues };
   if (contextCache.size >= 32) contextCache.delete(contextCache.keys().next().value);
   contextCache.set(cacheKey, result);
   return result;
+}
+
+/** Compact context for agents: active areas only, omitting sources, capabilities, orphanAreas, and task.note. */
+export function contextActiveJson(ctx) {
+  const activeAreas = (ctx.areas ?? [])
+    .filter((a) => a.active === true)
+    .map((a) => ({ id: a.id, language: a.language, profile: a.profile, target: a.target }));
+  const targetMap = new Map((ctx.targets ?? []).map((t) => [t.id, t]));
+  const usedTargets = {};
+  for (const a of activeAreas) {
+    if (a.target && targetMap.has(a.target)) usedTargets[a.target] = targetMap.get(a.target);
+  }
+  return {
+    version: ctx.version,
+    task: { id: ctx.task.id, phase: ctx.task.phase, mode: ctx.task.mode, risk: ctx.task.risk },
+    scope: { allow: ctx.scope.allow, source: ctx.scope.source },
+    host: `${ctx.host.os}-${ctx.host.arch}/${ctx.host.shell}`,
+    areas: activeAreas,
+    targets: usedTargets,
+  };
 }
 
 export function contextFingerprint(ctx) {
@@ -1071,7 +1131,9 @@ function allowedDesignCodes(file, cfg) {
 export function gateWaivers(files, cfg, ctx) {
   const out = [];
   for (const f of files) {
-    if (f.status === 'D' || /\.md$/i.test(f.path) || matchAny(f.path, cfg.ignore)) continue;
+    if (f.status === 'D' || matchAny(f.path, cfg.ignore)) continue;
+    if (f.path.startsWith('.qa/')) continue;
+    if (/\.(md|mdx|txt|rst|adoc)$/i.test(f.path)) continue;
     for (const l of f.added) {
       if (/\bqa-ignore\b/.test(l.text)) out.push(finding('C003', f.path, 'inline qa-ignore is not a waiver; use design.allow', l.n, ctx));
     }
@@ -1133,9 +1195,21 @@ export function appendLedger(cwd, rec) {
     fs.appendFileSync(path.join(cwd, RUN_DIR, 'ledger.jsonl'), JSON.stringify(rec) + '\n');
   } catch { /* the ledger must never break a gate */ }
 }
+const STATE_SCHEMA_VERSION = 2;
 const statePath = (cwd) => path.join(cwd, RUN_DIR, 'state.json');
-const readState = (cwd) => readJson(statePath(cwd)) || { session: null, blocks: 0, sigs: [], lastPass: null };
-const writeState = (cwd, s) => { try { fs.mkdirSync(path.join(cwd, RUN_DIR), { recursive: true }); fs.writeFileSync(statePath(cwd), JSON.stringify(s)); } catch { /* ignore */ } };
+const readState = (cwd) => {
+  const raw = readJson(statePath(cwd));
+  if (!raw || raw.schemaVersion !== STATE_SCHEMA_VERSION) {
+    return { schemaVersion: STATE_SCHEMA_VERSION, sessions: {} };
+  }
+  return raw;
+};
+const writeState = (cwd, s) => {
+  try {
+    fs.mkdirSync(path.join(cwd, RUN_DIR), { recursive: true });
+    fs.writeFileSync(statePath(cwd), JSON.stringify({ schemaVersion: STATE_SCHEMA_VERSION, sessions: s.sessions ?? {} }));
+  } catch { /* ignore */ }
+};
 
 export function signature(findings) {
   return sha1(findings.filter((f) => f.sev === 'error').map((f) => `${f.code}|${f.path}|${String(f.msg).replace(/\d+/g, '#')}`).sort().join('\n'));
@@ -1251,18 +1325,121 @@ export async function runCheck(opts) {
 
 export const summaryLine = (r) => `qa-gate: ${r.errors ? 'FAIL' : 'PASS'} errors=${r.errors} warnings=${r.warnings} areas=${r.areas.join(',') || '-'} files=${r.files}`;
 
+function groupFindings(findings) {
+  const map = new Map();
+  for (const f of findings) {
+    const key = `${f.code}|${f.sev}|${f.msg}`;
+    if (!map.has(key)) map.set(key, { code: f.code, sev: f.sev, msg: f.msg, items: [] });
+    map.get(key).items.push(f);
+  }
+  return [...map.values()];
+}
+
+function formatGroup(g) {
+  if (g.items.length === 1) {
+    const f = g.items[0];
+    return `[${f.code}] ${f.sev === 'warn' ? 'warn ' : ''}${f.path ?? ''}${f.line ? ':' + f.line : ''} ${f.msg}`.replace(/\s+/g, (m) => (m.includes('\n') ? m : ' '));
+  }
+  const paths = g.items.map((f) => `${f.path ?? ''}${f.line ? ':' + f.line : ''}`).slice(0, 5);
+  const suffix = g.items.length > 5 ? ` (+${g.items.length - 5} more)` : '';
+  return `[${g.code}] ${g.sev === 'warn' ? 'warn ' : ''}×${g.items.length} ${g.msg}\n  ${paths.join('\n  ')}${suffix}`;
+}
+
 export function formatReport(res, cfg) {
   const max = cfg.limits.maxFindingsShown;
   const sorted = [...res.findings].sort((a, b) => (a.sev === b.sev ? 0 : a.sev === 'error' ? -1 : 1));
-  const body = sorted.slice(0, max).map((f) => `[${f.code}] ${f.sev === 'warn' ? 'warn ' : ''}${f.path ?? ''}${f.line ? ':' + f.line : ''} ${f.msg}`.replace(/\s+/g, (m) => (m.includes('\n') ? m : ' ')));
+  const grouped = groupFindings(sorted);
+  const body = grouped.slice(0, max).map((g) => formatGroup(g)).filter(Boolean);
   const lines = res.contextHeader ? [res.contextHeader, ...body] : body;
-  if (sorted.length > max) lines.push(`… +${sorted.length - max} more (run with --json)`);
+  if (grouped.length > max) lines.push(`… +${grouped.length - max} more (run with --json)`);
   const codes = [...new Set(sorted.filter((f) => f.sev === 'error').map((f) => f.code))].slice(0, 3);
   for (const c of codes) lines.push(`fix ${c}: ${RULES[c][2]}`);
-  for (const p of res.profiles) if (cfg.profiles[p]?.ref && res.errors + res.warnings > 0) lines.push(`standards: ${cfg.profiles[p].ref}`);
-  lines.push(...res.notes);
+  for (const p of res.profiles ?? []) if (cfg.profiles[p]?.ref && res.errors + res.warnings > 0) lines.push(`standards: ${cfg.profiles[p].ref}`);
+  lines.push(...(res.notes ?? []));
   lines.push(summaryLine(res));
   return lines.join('\n');
+}
+
+const CHECKS_DIR = `${RUN_DIR}/checks`;
+const KEEP_CHECKS = 5;
+const lastCheckRelPath = () => `${RUN_DIR}/last-check.txt`;
+
+function checkTimestamp(now = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}-${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}Z`;
+}
+
+function cleanupChecks(cwd) {
+  try {
+    const dir = path.join(cwd, CHECKS_DIR);
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.txt')).sort();
+    if (files.length <= KEEP_CHECKS) return;
+    for (const f of files.slice(0, files.length - KEEP_CHECKS)) {
+      try { fs.unlinkSync(path.join(dir, f)); } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ }
+}
+
+/** Write full verbose output to checks/<ts>-<hash>.txt and plain copy to last-check.txt. */
+export function writeCheckArtifacts(cwd, res, cfg) {
+  const body = formatReport(res, cfg);
+  const rel = `${CHECKS_DIR}/${checkTimestamp()}-${sha1(body).slice(0, 4)}.txt`;
+  try {
+    fs.mkdirSync(path.join(cwd, CHECKS_DIR), { recursive: true });
+    fs.writeFileSync(path.join(cwd, rel), body + '\n');
+    fs.writeFileSync(path.join(cwd, RUN_DIR, 'last-check.txt'), body + '\n');
+    cleanupChecks(cwd);
+  } catch { /* non-fatal */ }
+}
+
+export function writeInstallArtifact(cwd, result) {
+  try {
+    fs.mkdirSync(path.join(cwd, RUN_DIR), { recursive: true });
+    fs.writeFileSync(path.join(cwd, RUN_DIR, 'last-install.json'), JSON.stringify({
+      ts: new Date().toISOString(),
+      adapters: result.adapters,
+      files: result.files,
+      version: VERSION,
+    }, null, 2) + '\n');
+  } catch { /* non-fatal */ }
+}
+
+export function resolveFormat(opts = {}) {
+  if (opts.json) return 'json';
+  if (opts.verbose) return 'verbose';
+  return process.stdout.isTTY ? 'verbose' : 'agent';
+}
+
+export function formatCheck(res, cfg, { format = 'agent' } = {}) {
+  if (format === 'json') return JSON.stringify(res, null, 2);
+  if (format === 'verbose') return formatReport(res, cfg);
+  if (res.errors > 0) return `qa-gate: FAIL errors=${res.errors} warnings=${res.warnings}\ndetails: ${lastCheckRelPath()}`;
+  if (res.warnings > 0) return `qa-gate: PASS (${res.warnings} warnings; details: ${lastCheckRelPath()})`;
+  return 'qa-gate: PASS';
+}
+
+export function formatDoctor(rows, { format = 'agent' } = {}) {
+  if (format === 'json') return JSON.stringify(rows, null, 2);
+  if (format === 'verbose') return rows.map((r) => `${r.status.padEnd(5)} ${r.id.padEnd(22)} ${r.msg}`).join('\n');
+  const pass = rows.filter((r) => r.status === 'ok').length;
+  const warn = rows.filter((r) => r.status === 'warn');
+  const fail = rows.filter((r) => r.status === 'FAIL');
+  if (fail.length) return `doctor: ${pass} pass, ${warn.length} warn, ${fail.length} fail\nfailed: ${fail.map((r) => r.id).join(', ')}`;
+  if (warn.length) return `doctor: ${pass} pass, ${warn.length} warn, 0 fail\nwarnings: ${warn.map((r) => r.id).join('; ')}`;
+  return `doctor: ${pass} pass, 0 fail`;
+}
+
+export function formatInstall(result, { format = 'agent' } = {}) {
+  if (format === 'json') return JSON.stringify(result, null, 2);
+  if (format === 'verbose') return result.files.map((f) => `wrote ${f}`).join('\n');
+  const adapterList = result.adapters.join(', ') || 'none';
+  return [
+    `Installed ${result.files.length} files for ${result.adapters.length} adapters (${adapterList}).`,
+    'Next:',
+    '  1. git add -A && git commit -m "chore: add qa-gate"',
+    '  2. node .qa/qa.mjs doctor',
+    '  3. node .qa/qa.mjs check --run',
+  ].join('\n');
 }
 
 // ───────────────────────── hooks ─────────────────────────
@@ -1464,26 +1641,34 @@ export function decidePreTool(input, { cfg, scope, cwd, gateChange = false, adap
 
 const readStdin = () => { try { return fs.readFileSync(0, 'utf8'); } catch { return ''; } };
 
-export function hookPreFor(ideId, cwd, input, { now = () => new Date().toISOString() } = {}) {
-  const adapter = IDE_ADAPTERS[ideId] ?? claudeCodeAdapter;
+export function hookPreFor(ideId, cwd, input, { now = () => new Date().toISOString(), ide } = {}) {
+  const activeIde = ide ?? ideId;
+  const adapter = IDE_ADAPTERS[activeIde] ?? claudeCodeAdapter;
   const { cfg } = loadConfig(cwd);
   const d = decidePreTool(input, { cfg, scope: loadScope(cwd), cwd, gateChange: process.env.QA_GATE_CHANGE === '1', adapter });
-  if (d) appendLedger(cwd, { ts: now(), kind: 'hook-pre', ide: adapter.id, decision: 'deny', codes: [d.code], tool: input.tool_name ?? input.toolCall?.name });
+  const sessionId = input.session_id ?? input.conversationId ?? null;
+  if (d) appendLedger(cwd, { ts: now(), kind: 'hook-pre', ide: activeIde ?? adapter.id, sessionId, decision: 'deny', codes: [d.code], tool: input.tool_name ?? input.toolCall?.name });
   return adapter.formatPreOutput(d);
 }
 
 export function hookPre(cwd, input, opts = {}) {
-  return hookPreFor('claude-code', cwd, input, opts);
+  return hookPreFor(opts.ide ?? 'claude-code', cwd, input, opts);
 }
 
 export async function hookStopFor(ideId, cwd, input, opts = {}) {
-  const adapter = IDE_ADAPTERS[ideId] ?? claudeCodeAdapter;
+  const activeIde = opts.ide ?? input.ide ?? ideId ?? 'unknown';
+  const adapter = IDE_ADAPTERS[activeIde] ?? claudeCodeAdapter;
   const { cfg } = loadConfig(cwd);
-  let st = readState(cwd);
-  const sess = input.session_id ?? input.conversationId ?? null;
-  if (st.session !== sess) st = { session: sess, blocks: 0, sigs: [], lastPass: null };
+  const state = readState(cwd);
+  const sessionId = input.session_id ?? input.conversationId ?? null;
+  const sessionKey = `${activeIde}:${sessionId ?? 'null'}`;
+  let st = state.sessions[sessionKey] ?? { blocks: 0, sigs: [], lastPass: null };
   const res = await runCheck({ cwd, mode: 'worktree', run: true, cfg, ...opts });
-  if (res.errors === 0) { writeState(cwd, { ...st, blocks: 0, sigs: [], lastPass: res.diffHash }); return null; }
+  if (res.errors === 0) {
+    state.sessions[sessionKey] = { ...st, blocks: 0, sigs: [], lastPass: res.diffHash };
+    writeState(cwd, state);
+    return null;
+  }
   const sig = signature(res.findings);
   st.blocks += 1;
   const report = clip(formatReport(res, cfg), cfg.limits.hookMsgChars);
@@ -1496,16 +1681,17 @@ export async function hookStopFor(ideId, cwd, input, opts = {}) {
     : exhausted
       ? `retry limit ${limit} reached. Refusing to release the gate; human review needed.`
       : `Attempt ${st.blocks}/${limit}. Fix the cause; do not weaken tests or edit protected paths.`;
-  writeState(cwd, st);
+  state.sessions[sessionKey] = st;
+  writeState(cwd, state);
   const formatted = adapter.formatStopOutput({ res, report, escalation, stagnant, exhausted, blocks: st.blocks, input });
   if (formatted.released) {
-    appendLedger(cwd, { ts: new Date().toISOString(), kind: 'hook-stop', ide: adapter.id, decision: 'release-exhausted', errors: res.errors });
+    appendLedger(cwd, { ts: new Date().toISOString(), kind: 'hook-stop', ide: activeIde, sessionId, decision: 'release-exhausted', errors: res.errors });
   }
   return formatted.payload;
 }
 
 export async function hookStop(cwd, input, opts = {}) {
-  return hookStopFor('claude-code', cwd, input, opts);
+  return hookStopFor(opts.ide ?? input?.ide ?? 'claude-code', cwd, input, opts);
 }
 
 // ───────────────────────── phase report / gate ─────────────────────────
@@ -1631,7 +1817,8 @@ export function doctor(cwd) {
     add(/@AGENTS\.md/.test(claude) || extractBlock(claude) ? 'ok' : 'warn', 'claude.md', 'CLAUDE.md must import @AGENTS.md (Claude Code reads CLAUDE.md)');
     const settings = readText(path.join(cwd, '.claude/settings.json')) ?? '';
     add(/qa\.mjs["']?\s+hook pre-tool/.test(settings) && /qa\.mjs["']?\s+hook stop/.test(settings) ? 'ok' : 'FAIL', 'hooks', 'PreToolUse + Stop hooks in .claude/settings.json');
-    let hookOk = false, hookRuntime = '.qa/qa.mjs missing';
+    let hookOk = false, hookRepaired = false, hookRuntime = '.qa/qa.mjs missing';
+    const repairedMsgs = [];
     if (fs.existsSync(path.join(cwd, '.qa/qa.mjs'))) {
       const sj = readJson(path.join(cwd, '.claude/settings.json'));
       const cmds = (sj?.hooks?.PreToolUse ?? []).flatMap((e) => (e.hooks ?? []).map((h) => h.command))
@@ -1642,7 +1829,16 @@ export function doctor(cwd) {
         const env = { ...process.env, PATH: path.dirname(process.execPath) + path.delimiter + (process.env.PATH ?? '') };
         delete env.CLAUDE_PROJECT_DIR;
         const bad = [];
-        for (const c of cmds) {
+        for (const orig of cmds) {
+          let c = orig;
+          if (/\$CLAUDE_PROJECT_DIR/.test(orig)) {
+            const rep = orig.replace(/(?:cd\s+["']?\$CLAUDE_PROJECT_DIR["']?\s*&&\s*|\$CLAUDE_PROJECT_DIR\s*\/\s*)/g, '');
+            if (rep !== orig) {
+              c = rep;
+              hookRepaired = true;
+              repairedMsgs.push(`repaired legacy hook command: ${orig} -> ${rep}`);
+            }
+          }
           try {
             const r = spawnSync(c, { cwd, shell: true, input: probe, encoding: 'utf8', timeout: 8000, env });
             const out = (r.stdout ?? '').trim();
@@ -1653,10 +1849,12 @@ export function doctor(cwd) {
           } catch (e) { bad.push(`${c} -> ${e.message}`); }
         }
         hookOk = !bad.length;
-        hookRuntime = hookOk ? 'settings.json hook command denies a probe command' : `hook does not deny: ${bad.join('; ')}. Re-run install or init to repair.`;
+        hookRuntime = hookOk
+          ? (hookRepaired ? repairedMsgs.join('; ') : 'settings.json hook command denies a probe command')
+          : `hook does not deny: ${bad.join('; ')}. Re-run install or init to repair.`;
       }
     }
-    add(hookOk ? 'ok' : 'FAIL', 'hook-runtime', hookRuntime);
+    add(hookOk ? (hookRepaired ? 'warn' : 'ok') : 'FAIL', 'hook-runtime', hookRuntime);
   }
   if (ides.some((a) => a.id === 'antigravity')) {
     const hj = readJson(path.join(cwd, '.agents/hooks.json'));
@@ -1697,11 +1895,22 @@ export function init(cwd, { force = false, ide = 'auto', skillSrc = null } = {})
   for (const ad of adapters) did.push(...ad.install(cwd, { skillSrc }));
   fs.mkdirSync(path.join(cwd, '.github/workflows'), { recursive: true });
   const wf = path.join(cwd, '.github/workflows/qa-gate.yml');
-  if (!fs.existsSync(wf)) { fs.writeFileSync(wf, WORKFLOW); did.push('.github/workflows/qa-gate.yml'); }
+  if (!fs.existsSync(wf)) {
+    fs.writeFileSync(wf, WORKFLOW);
+    did.push('.github/workflows/qa-gate.yml');
+  } else {
+    const existingWf = readText(wf) ?? '';
+    if (sha1(existingWf) === WORKFLOW_V020_HASH) {
+      fs.writeFileSync(wf, WORKFLOW);
+      did.push('.github/workflows/qa-gate.yml (upgraded to v0.3.0 with --verbose)');
+    } else if (!existingWf.includes('--verbose')) {
+      did.push('note: custom .github/workflows/qa-gate.yml detected; add --verbose to check --ci --run for full CI logs');
+    }
+  }
   return did;
 }
 
-export function install(target, { ide = 'auto', force = false } = {}) {
+export function installForIde(target, { ide = 'auto', force = false } = {}) {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const kit = path.resolve(here, '..');
   const skillSrc = path.join(kit, 'skill/qa-gate');
@@ -1710,7 +1919,13 @@ export function install(target, { ide = 'auto', force = false } = {}) {
   fs.copyFileSync(fileURLToPath(import.meta.url), path.join(target, '.qa/qa.mjs'));
   const adaptersSrc = path.join(here, 'adapters');
   if (fs.existsSync(adaptersSrc)) fs.cpSync(adaptersSrc, path.join(target, '.qa/adapters'), { recursive: true });
-  return ['.qa/qa.mjs', '.qa/adapters/', ...init(target, { force, ide, skillSrc })];
+  const adapters = resolveIdeSelection(target, ide).map((a) => a.id);
+  const files = ['.qa/qa.mjs', '.qa/adapters/', ...init(target, { force, ide, skillSrc })];
+  return { adapters, files };
+}
+
+export function install(target, opts = {}) {
+  return installForIde(target, opts).files;
 }
 
 // ───────────────────────── CLI ─────────────────────────
@@ -1809,17 +2024,17 @@ export function parseArgs(argv) {
 }
 
 const HELP = `qa-gate ${VERSION}
-  check [--run] [--ci] [--base REF] [--staged] [--online] [--all] [--json] [--files a,b]
-  context [--ci] [--base REF] [--files a,b] [--json] [--explain <field>]
+  check [--run] [--ci] [--base REF] [--staged] [--online] [--all] [--json] [--verbose] [--files a,b]
+  context [--ci] [--base REF] [--files a,b] [--active] [--json] [--explain <field>]
   route [--files a,b]            show active areas/profiles for a change
   explain <CODE>                 what a rule means and how to fix it
   transition <machine> <from> <to>
   task set --id <id> [--phase p] [--mode m] [--risk r] [--note t] | show | clear   (human-only)
   scope set <globs...> | show | clear     (human-only)
   phase report --id <id> [--deviation t] [--risk t] | phase gate [--base REF]
-  doctor | budget [--json]
-  init [--force] [--ide auto|none|id1,id2] | install --target <dir> [--ide auto|none|id1,id2]
-  hook pre-tool | hook stop | hook pre-tool-opencode | hook stop-opencode | hook pre-tool-antigravity | hook stop-antigravity`;
+  doctor [--verbose] [--json] | budget [--json]
+  init [--force] [--ide auto|none|id1,id2] | install --target <dir> [--ide auto|none|id1,id2] [--verbose] [--json]
+  hook pre-tool | hook stop | hook pre-tool-opencode | hook stop-opencode | hook pre-tool-antigravity | hook stop-antigravity [--ide <id>]`;
 
 export async function main(argv) {
   const { pos, flags } = parseArgs(argv);
@@ -1831,9 +2046,11 @@ export async function main(argv) {
       case undefined: case 'help': out(HELP); return 0;
       case 'check': {
         const mode = flags.ci ? 'ci' : flags.staged ? 'staged' : flags.base ? 'base' : 'worktree';
+        const fmt = resolveFormat({ verbose: !!flags.verbose, json: !!flags.json });
         const res = await runCheck({ cwd, mode, base: typeof flags.base === 'string' ? flags.base : undefined, run: !!flags.run, online: !!flags.online, all: !!flags.all, filesOverride: flags.files ? String(flags.files).split(',') : undefined });
         const { cfg } = loadConfig(cwd);
-        out(flags.json ? JSON.stringify(res, null, 2) : formatReport(res, cfg));
+        if (fmt !== 'json' && flags.run) writeCheckArtifacts(cwd, res, cfg);
+        out(formatCheck(res, cfg, { format: fmt }));
         return res.errors ? 1 : 0;
       }
       case 'route': {
@@ -1849,6 +2066,7 @@ export async function main(argv) {
         const files = flags.files ? String(flags.files).split(',') : getDiff({ cwd, mode, base }).map((f) => f.path);
         const { ctx, issues } = resolveContext(cwd, { files, mode, base, detectTools: true });
         if (flags.explain && flags.explain !== true) { out(explainContextField(ctx, String(flags.explain))); return 0; }
+        if (flags.json && flags.active) { out(JSON.stringify(contextActiveJson(ctx), null, 2)); return issues.some((i) => i.code === 'C005') ? 1 : 0; }
         if (flags.json) { out(JSON.stringify({ ...ctx, issues }, null, 2)); return issues.some((i) => i.code === 'C005') ? 1 : 0; }
         const lines = [contextHeader(ctx, { maxChars: 220 })];
         for (const a of ctx.areas) lines.push(`area ${a.id}: language=${a.language} target=${a.target ?? '-'} profile=${a.profile ?? '-'} active=${a.active ?? '?'}`);
@@ -1911,26 +2129,33 @@ export async function main(argv) {
         out('usage: phase report|gate'); return 1;
       }
       case 'doctor': {
+        const fmt = resolveFormat({ verbose: !!flags.verbose, json: !!flags.json });
         const rows = doctor(cwd);
-        out(rows.map((r) => `${r.status.padEnd(5)} ${r.id.padEnd(22)} ${r.msg}`).join('\n'));
+        out(formatDoctor(rows, { format: fmt }));
         return rows.some((r) => r.status === 'FAIL') ? 1 : 0;
       }
       case 'budget': { const b = budget(cwd); out(flags.json ? JSON.stringify(b, null, 2) : `desc=${b.descChars}ch listing≈${b.listingTokens}t body≈${b.bodyTokens}t agents≈${b.agentsTokens}t refs=${JSON.stringify(b.refTokens)}`); return 0; }
       case 'init': out(init(cwd, { force: !!flags.force, ide: flags.ide ?? 'auto' }).map((d) => `wrote ${d}`).join('\n')); return 0;
       case 'install': {
         if (!flags.target || flags.target === true) { out('usage: install --target <dir> [--ide auto|none|id1,id2]'); return 1; }
-        out(install(path.resolve(flags.target), { ide: flags.ide ?? 'auto', force: !!flags.force }).map((d) => `wrote ${d}`).join('\n')); return 0;
+        const fmt = resolveFormat({ verbose: !!flags.verbose, json: !!flags.json });
+        const targetDir = path.resolve(flags.target);
+        const result = installForIde(targetDir, { ide: flags.ide ?? 'auto', force: !!flags.force });
+        writeInstallArtifact(targetDir, result);
+        out(formatInstall(result, { format: fmt }));
+        return 0;
       }
       case 'hook': {
         let input = {}; try { input = JSON.parse(readStdin() || '{}'); } catch { return 0; } // fail-open on bad payload
         const hookCwd = path.resolve(process.env.CLAUDE_PROJECT_DIR || input.cwd || cwd);
+        const ideFlag = typeof flags.ide === 'string' ? flags.ide : undefined;
         let r = null;
-        if (pos[1] === 'pre-tool') r = hookPreFor('claude-code', hookCwd, input);
-        else if (pos[1] === 'stop') r = await hookStopFor('claude-code', hookCwd, input);
-        else if (pos[1] === 'pre-tool-opencode') r = hookPreFor('opencode', hookCwd, input);
-        else if (pos[1] === 'stop-opencode') r = await hookStopFor('opencode', hookCwd, input);
-        else if (pos[1] === 'pre-tool-antigravity') r = hookPreFor('antigravity', hookCwd, input);
-        else if (pos[1] === 'stop-antigravity') r = await hookStopFor('antigravity', hookCwd, input);
+        if (pos[1] === 'pre-tool') r = hookPreFor(ideFlag ?? 'claude-code', hookCwd, input, { ide: ideFlag });
+        else if (pos[1] === 'stop') r = await hookStopFor(ideFlag ?? 'claude-code', hookCwd, input, { ide: ideFlag });
+        else if (pos[1] === 'pre-tool-opencode') r = hookPreFor('opencode', hookCwd, input, { ide: ideFlag ?? 'opencode' });
+        else if (pos[1] === 'stop-opencode') r = await hookStopFor('opencode', hookCwd, input, { ide: ideFlag ?? 'opencode' });
+        else if (pos[1] === 'pre-tool-antigravity') r = hookPreFor('antigravity', hookCwd, input, { ide: ideFlag ?? 'antigravity' });
+        else if (pos[1] === 'stop-antigravity') r = await hookStopFor('antigravity', hookCwd, input, { ide: ideFlag ?? 'antigravity' });
         if (r) out(JSON.stringify(r));
         return 0;
       }

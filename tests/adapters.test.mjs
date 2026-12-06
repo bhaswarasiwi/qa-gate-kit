@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { ADAPTER_CONTRACT_VERSION, AGENTS_BLOCK, validateAdapter } from '../engine/adapters/interface.mjs';
+import { ADAPTER_CONTRACT_VERSION, AGENTS_BLOCK, validateAdapter, hookCommand } from '../engine/adapters/interface.mjs';
 import { IDE_ADAPTERS, detectIdes, resolveIdeSelection, adapterProtectedGlobs } from '../engine/adapters/detect.mjs';
 import * as qa from '../engine/qa.mjs';
 
@@ -102,4 +102,10 @@ test('ADP-INT-06: templates/AGENTS.block.md matches interface AGENTS_BLOCK and d
   fs.mkdirSync(path.join(cwd, 'apps/api'), { recursive: true });
   const cfg = qa.detectConfig(cwd);
   assert.equal(cfg.profiles.be.ref, '.agents/skills/qa-gate/references/backend.md');
+});
+
+test('ADP-INT-07/MULTI-02: hookCommand includes --ide and AGENTS_BLOCK references last-check.txt', () => {
+  assert.equal(hookCommand('.qa/qa.mjs hook pre-tool', 'claude-code'), 'node .qa/qa.mjs hook pre-tool --ide claude-code');
+  assert.ok(qa.HOOKS.PreToolUse[0].hooks[0].command.includes('--ide claude-code'));
+  assert.ok(AGENTS_BLOCK.includes('.qa/run/last-check.txt'));
 });

@@ -1,21 +1,26 @@
 # Changelog
 
-## [Unreleased]
+## 0.3.0 (Unreleased)
 
-### Fixed
-- **Rust `gateTestIntegrity` false positive:** adding `#[test]` is no longer flagged as `T002`; invalid attribute regexes (`#[unsafe]`, `#[build]`, `#[todo!]`, `#[unimplemented!]`) removed.
-- **`gateDepsOnline` ecosystem guard:** explicitly restricted to `npm` and `pypi` instead of routing unsupported ecosystems to PyPI.
-- **`schema/qa.config.schema.json`:** `limits.maxRetries` aligned to `minimum: 0`.
-- **Docs alignment:** `package.json` bumped to `0.2.0`; `README.md` test count and IDE status table updated; `SKILL.md` / `context.md` / `rust.md` reconciled.
+### Breaking
+- **Default CLI output is now `agent` mode (1–2 lines)** on non-TTY stdout (`check`, `doctor`, `install`). Use `--verbose` for full output or `--json` for machine-readable output.
+- **`state.json` schema v2:** keyed by `<ide>:<sessionId>` (`{ schemaVersion: 2, sessions: {} }`). Older state files reset on first run.
+- **Hook commands include `--ide <id>`.** Legacy commands without `--ide` remain supported via `unknown:<sessionId>`.
+- **`C002` is now an error in `--ci`** ("No commands configured or run" fails CI gates).
 
 ### Added
-- **Multi-IDE adapter architecture (`engine/adapters/`):** `interface.mjs`, `detect.mjs`, `claude-code.mjs`, `opencode.mjs`, `antigravity.mjs`, `cursor.mjs`, `cline.mjs`, with canonical `normalizePreToolInput` and adapter-aware `protected` globs / `doctor`.
-- **`C008` warning:** `validateConfigWarnings()` warns on unknown fields in `qa.config.json`.
-- **Cross-OS tooling:** `scripts/run-evals.mjs` (Node.js eval fixture validator) and `templates/qa-gate-multi-ide.yml` (3-OS CI matrix template).
-- **Tests:** `tests/adapters.test.mjs` (`ADP-INT-01..05`) and F1 regression tests (`85/85` passing). Live IDE verification for Claude Code, OpenCode, Antigravity, and multi-model eval runs remain pending.
+- `context --active --json` for agents (active areas only, omitting `sources`, `capabilities`, `orphanAreas`, and `task.note`).
+- `.qa/run/checks/<ts>-<hash>.txt` (max 5) and `.qa/run/last-check.txt` (plain copy) on `check --run`, plus `.qa/run/last-install.json`.
+- `C003` (`gateWaivers`) explicitly excludes `.qa/` and `*.md`/`*.mdx`/`*.txt`/`*.rst`/`*.adoc`.
+- `doctor` repairs legacy `$CLAUDE_PROJECT_DIR` hook commands with a warning.
 
-### Deprecated
-- Re-exports `AGENTS_BLOCK`, `HOOKS`, `WORKFLOW`, `mergeSettings` from `engine/qa.mjs` (import from `engine/adapters/` instead; scheduled for removal in `0.4.0`).
+### Fixed
+- `target` fallback inference from changed file extensions (`CTX-08`) plus `targetHint`.
+- Doc-only areas (`docs/**`, `**/*.md`) no longer inherit the root `package.json` language (`CTX-09`).
+- `orphanAreas` detects declared areas whose base paths do not exist (`CTX-10`).
+- `install` no longer copies `skill/qa-gate/evals/` into target repos (`INS-02`).
+- `formatReport` groups repeated findings by code (`FMT-01`).
+- Workflow templates add `--verbose` to `check --ci --run`; unmodified `v0.2.0` workflows auto-upgrade by SHA1 match.
 
 ## 0.2.0
 

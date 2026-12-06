@@ -8,7 +8,7 @@ description: Run QA gates before any code change is called done: bug fix, featur
 Gates run via `node .qa/qa.mjs` and cost 0 model tokens. They exist because you cannot grade your own work reliably: "it looks right" is how unverified code ships. Treat the verdict as binding, except for the false-positive protocol below.
 
 ## Loop
-1. Orient once per task: `node .qa/qa.mjs context --json`. Work only inside the reported `scope` and `area`. If a value is `unknown`, or you see `C005`/`C007`, stop and ask. Guessing a language, target or permission is how a wrong-environment pass happens.
+1. Orient once per task: `node .qa/qa.mjs context --active --json`. Use `context --json` only if you need to debug detection (sources, capabilities, orphan areas). Work only inside the reported `scope` and `area`. If a value is `unknown`, or you see `C005`/`C007`, stop and ask. Guessing a language, target or permission is how a wrong-environment pass happens.
 2. Fixing a bug or touching tests: read `references/verify.md` first.
 3. Edit.
 4. Verify: `node .qa/qa.mjs check --run`. Fix the cause of each error; use `explain <CODE>` only if unclear. After 3 attempts, or the same findings twice, stop and report.

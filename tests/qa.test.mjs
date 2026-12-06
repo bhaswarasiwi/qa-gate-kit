@@ -931,7 +931,7 @@ test('ADP-02: platform adapters model shell, quoting, paths, EOL and timeout', (
   const cfg = qa.mergeConfig({ limits: { commandTimeoutSec: 100 } });
   assert.equal(qa.commandTimeout(cfg, 'win32'), 150);
   assert.equal(qa.commandTimeout(cfg, 'linux'), 100);
-  assert.equal(qa.HOOKS.PreToolUse[0].hooks[0].command, qa.platformAdapter().hookCommand('.qa/qa.mjs hook pre-tool'));
+  assert.equal(qa.HOOKS.PreToolUse[0].hooks[0].command, qa.platformAdapter().hookCommand('.qa/qa.mjs hook pre-tool', 'claude-code'));
 });
 
 test('ADP-02: generated hook command actually denies a probe in the current shell', () => {
@@ -1096,4 +1096,123 @@ test('gateWaivers skips markdown docs (no C003 false positive on skill reference
   const cfg = qa.mergeConfig();
   const md = [{ path: '.claude/skills/qa-gate/references/languages/ts.md', status: 'A', added: [{ n: 1, text: 'Do not use qa-ignore' }], removed: [] }];
   assert.deepEqual(qa.gateWaivers(md, cfg, {}), []);
+});
+
+test('FMT-02/03/04: resolveFormat and formatCheck agent mode', async () => {
+  const orig = process.stdout.isTTY;
+  try {
+    process.stdout.isTTY = true;
+    assert.equal(qa.resolveFormat({}), 'verbose');
+    assert.equal(qa.resolveFormat({ json: true }), 'json');
+    process.stdout.isTTY = false;
+    assert.equal(qa.resolveFormat({}), 'agent');
+    assert.equal(qa.resolveFormat({ verbose: true }), 'verbose');
+  } finally { process.stdout.isTTY = orig; }
+
+  const cwd = mkRepo();
+  put(cwd, 'apps/api/src/plan.ts', 'export const a = 2;\n');
+  const pass = await qa.runCheck({ cwd, mode: 'worktree' });
+  const out = qa.formatCheck(pass, qa.loadConfig(cwd).cfg, { format: 'agent' });
+  assert.equal(out, 'qa-gate: PASS');
+
+  const warnRes = { errors: 0, warnings: 2, findings: [{ code: 'S002', sev: 'warn', path: 'x', msg: 'y' }], areas: [], files: 1 };
+  const warnOut = qa.formatCheck(warnRes, qa.mergeConfig(), { format: 'agent' });
+  assert.ok(warnOut.includes('2 warnings') && warnOut.includes('.qa/run/last-check.txt'));
+});
+
+test('CTX-08..11: target fallback, doc-only language, orphanAreas, and context --active', () => {
+  const cwd = mkRepo();
+  put(cwd, 'qa.config.json', JSON.stringify({
+    version: 1,
+    context: { targets: { web: { kind: 'web', verification: 'ci' }, server: { kind: 'server', verification: 'ci' } } },
+    areas: {
+      fe: { paths: ['apps/web/**'], profile: 'p' },
+      be: { paths: ['apps/api/**'], profile: 'p' },
+      docs: { paths: ['docs/**', '**/*.md'] },
+      ghost: { paths: ['nonexistent/**'], profile: 'p' },
+    },
+    profiles: { p: { adapter: 'ts' } },
+  }));
+  const r = qa.resolveContext(cwd, { files: ['apps/web/src/Button.tsx', 'apps/api/src/plan.ts', 'docs/README.md'], detectTools: false });
+  assert.equal(r.ctx.areas.find((a) => a.id === 'fe').target, 'web');
+  assert.equal(r.ctx.areas.find((a) => a.id === 'be').target, 'server');
+  assert.equal(r.ctx.areas.find((a) => a.id === 'docs').language, 'unknown');
+  assert.equal(r.ctx.areas.find((a) => a.id === 'docs').source.language, 'not-a-code-area');
+  assert.ok(r.ctx.orphanAreas.includes('ghost'));
+
+  const active = qa.contextActiveJson(r.ctx);
+  assert.equal(active.task.note, undefined);
+  assert.equal(active.sources, undefined);
+  assert.equal(active.capabilities, undefined);
+  assert.equal(active.orphanAreas, undefined);
+  assert.equal(active.areas.find((a) => a.id === 'ghost'), undefined);
+  assert.equal(typeof active.host, 'string');
+});
+
+test('CHK-01..04/DOC-01..02/INS-01..03/FMT-01: artifacts, grouping, C002 CI, C003, evals exclusion, doctor repair', async () => {
+  const cwd = mkRepo();
+  put(cwd, 'apps/api/src/plan.ts', `const k="${'AKIA' + 'ABCDEFGHIJKLMNOP'}";\n`);
+  for (let i = 0; i < 7; i++) {
+    const res = await qa.runCheck({ cwd, mode: 'worktree' });
+    qa.writeCheckArtifacts(cwd, res, qa.loadConfig(cwd).cfg);
+  }
+  assert.ok(fs.readdirSync(path.join(cwd, '.qa/run/checks')).length <= 5);
+  assert.ok(fs.lstatSync(path.join(cwd, '.qa/run/last-check.txt')).isFile());
+
+  const grouped = qa.formatReport({
+    findings: [
+      { code: 'T002', sev: 'error', path: 'a.test.ts', line: 1, msg: 'skip' },
+      { code: 'T002', sev: 'error', path: 'b.test.ts', line: 2, msg: 'skip' },
+    ],
+    errors: 2, warnings: 0, areas: [], files: 2, profiles: [], notes: [],
+  }, qa.mergeConfig());
+  assert.ok(grouped.includes('×2'));
+
+  assert.ok(qa.formatDoctor(qa.doctor(cwd), { format: 'agent' }).split('\n').length <= 2);
+  const insOut = qa.formatInstall({ adapters: ['claude-code'], files: ['a', 'b'] }, { format: 'agent' });
+  assert.ok(insOut.includes('git add -A') && insOut.split('\n').length <= 5);
+
+  // INS-02: evals/ excluded from installed skill
+  assert.equal(fs.existsSync(path.join(cwd, '.claude/skills/qa-gate/evals')), false);
+
+  // CHK-04: C003 excludes .qa/ and *.md
+  put(cwd, '.qa/qa.mjs', '// qa-ignore\n');
+  put(cwd, 'README.md', 'Use `qa-ignore` in docs.\n');
+  put(cwd, 'apps/api/src/x.ts', '// qa-ignore\n');
+  const rC003 = await qa.runCheck({ cwd, mode: 'worktree' });
+  const c003 = rC003.findings.filter((f) => f.code === 'C003');
+  assert.equal(c003.length, 1);
+  assert.equal(c003[0].path, 'apps/api/src/x.ts');
+
+  // DOC-02: doctor repairs $CLAUDE_PROJECT_DIR with warn
+  const docRepo = mkRepo();
+  const sp = path.join(docRepo, '.claude/settings.json');
+  const s = JSON.parse(fs.readFileSync(sp, 'utf8'));
+  s.hooks.PreToolUse[0].hooks[0].command = 'cd $CLAUDE_PROJECT_DIR && node .qa/qa.mjs hook pre-tool';
+  fs.writeFileSync(sp, JSON.stringify(s));
+  const docRow = qa.doctor(docRepo).find((r) => r.id === 'hook-runtime');
+  assert.equal(docRow.status, 'warn');
+  assert.ok(docRow.msg.includes('repaired'));
+
+  // CHK-03: C002 upgraded to error in --ci
+  const ciRepo = mkRepo();
+  sh(ciRepo, 'checkout', '-q', 'main');
+  put(ciRepo, 'qa.config.json', JSON.stringify({ version: 1, areas: { app: { paths: ['apps/**'], profile: 'app' } }, profiles: { app: { commands: {} } } }));
+  sh(ciRepo, 'add', '-A'); sh(ciRepo, 'commit', '-q', '-m', 'empty-cmds');
+  sh(ciRepo, 'checkout', '-q', 'feat');
+  put(ciRepo, 'apps/api/src/plan.ts', 'export const b = 2;\n');
+  sh(ciRepo, 'add', '-A'); sh(ciRepo, 'commit', '-q', '-m', 'chg');
+  const ciRes = await qa.runCheck({ cwd: ciRepo, mode: 'ci', base: 'main', run: true });
+  assert.equal(ciRes.findings.find((f) => f.code === 'C002')?.sev, 'error');
+});
+
+test('MULTI-01: state.json v2 isolates sessions by ide:sessionId', async () => {
+  const cwd = mkRepo();
+  put(cwd, 'apps/api/src/plan.ts', 'export const a = 1;\n');
+  await qa.hookStop(cwd, { session_id: 's1' }, { ide: 'claude-code', runner: () => ({ code: 1, output: 'err' }) });
+  await qa.hookStop(cwd, { session_id: 's2' }, { ide: 'opencode', runner: () => ({ code: 1, output: 'err' }) });
+  const state = JSON.parse(fs.readFileSync(path.join(cwd, '.qa/run/state.json'), 'utf8'));
+  assert.equal(state.schemaVersion, 2);
+  assert.ok(state.sessions['claude-code:s1']);
+  assert.ok(state.sessions['opencode:s2']);
 });

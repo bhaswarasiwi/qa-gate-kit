@@ -18,4 +18,4 @@ jobs:
           QA_GATE_CHANGE: ${{ contains(github.event.pull_request.labels.*.name, 'gate-change') && '1' || '0' }}
         run: |
           git show "$BASE:.qa/qa.mjs" > "$RUNNER_TEMP/qa.mjs" 2>/dev/null || cp .qa/qa.mjs "$RUNNER_TEMP/qa.mjs"
-          node "$RUNNER_TEMP/qa.mjs" check --ci --base "$BASE" --run --online
+          node "$RUNNER_TEMP/qa.mjs" check --ci --base "$BASE" --run --online --verbose

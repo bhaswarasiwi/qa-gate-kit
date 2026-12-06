@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { ADAPTER_CONTRACT_VERSION } from './interface.mjs';
+import { ADAPTER_CONTRACT_VERSION, hookCommand, copySkillDir } from './interface.mjs';
 
 const readText = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return null; } };
 const readJson = (p) => { const t = readText(p); if (t == null) return null; try { return JSON.parse(t); } catch { return undefined; } };
@@ -70,11 +70,11 @@ export const antigravityAdapter = {
       PreToolUse: [
         {
           matcher: 'run_command|write_file|edit_file|replace_file_content|multi_replace_file_content',
-          hooks: [{ type: 'command', command: 'node ../.qa/qa.mjs hook pre-tool-antigravity', timeout: 10 }],
+          hooks: [{ type: 'command', command: hookCommand('../.qa/qa.mjs hook pre-tool-antigravity', 'antigravity'), timeout: 10 }],
         },
       ],
       Stop: [
-        { type: 'command', command: 'node ../.qa/qa.mjs hook stop-antigravity', timeout: 600 },
+        { type: 'command', command: hookCommand('../.qa/qa.mjs hook stop-antigravity', 'antigravity'), timeout: 600 },
       ],
     };
     if (existing !== undefined) {
@@ -83,8 +83,7 @@ export const antigravityAdapter = {
     } else {
       did.push('.agents/hooks.json is not valid JSON: add hooks manually');
     }
-    if (skillSrc && fs.existsSync(skillSrc)) {
-      fs.cpSync(skillSrc, path.join(cwd, '.agents/skills/qa-gate'), { recursive: true });
+    if (copySkillDir(skillSrc, path.join(cwd, '.agents/skills/qa-gate'))) {
       did.push('.agents/skills/qa-gate/');
     }
     return did;
