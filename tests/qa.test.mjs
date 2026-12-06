@@ -700,7 +700,9 @@ test('CTX-02: resolveContext reports host, area language/target and provenance',
   const { ctx, issues } = qa.resolveContext(cwd, { files: ['apps/api/src/plan.ts'], detectTools: false });
   assert.equal(ctx.version, 1);
   assert.equal(ctx.host.os, process.platform);
-  assert.ok(ctx.runner.ci === false);
+  assert.equal(ctx.runner.ci, Boolean(process.env.GITHUB_ACTIONS || process.env.GITLAB_CI || process.env.CI));
+  assert.equal(qa.detectRunner({}).ci, false);
+  assert.equal(qa.detectRunner({ GITHUB_ACTIONS: 'true' }).provider, 'github');
   const be = ctx.areas.find((a) => a.id === 'be');
   assert.equal(be.language, 'ts');
   assert.equal(be.active, true);
