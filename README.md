@@ -2,7 +2,7 @@
 
 **Deterministic QA agent skill & guardrails for AI coding agents (Claude Code, OpenCode, Antigravity, Cursor, Cline). Ultra-low context (~240 tokens/turn) with zero-LLM gate execution.**
 
-[![tests](https://github.com/bhaswarasiwi/qa-gate-kit/actions/workflows/test.yml/badge.svg)](https://github.com/bhaswarasiwi/qa-gate-kit/actions/workflows/test.yml)
+[![tests](https://github.com/bhaswarasiwi/qa-gaterail/actions/workflows/test.yml/badge.svg)](https://github.com/bhaswarasiwi/qa-gaterail/actions/workflows/test.yml)
 [![Node](https://img.shields.io/badge/node-%E2%89%A518-brightgreen)](https://nodejs.org)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 
@@ -46,10 +46,10 @@ This kit is designed to stay out of your context window while keeping checks det
 
 ```bash
 # 1. Clone the kit
-git clone https://github.com/bhaswarasiwi/qa-gate-kit.git
+git clone https://github.com/bhaswarasiwi/qa-gaterail.git
 
 # 2. Install into your project (auto-detects your IDE)
-node qa-gate-kit/engine/qa.mjs install --target /path/to/app --ide auto
+node qa-gaterail/engine/qa.mjs install --target /path/to/app --ide auto
 
 # 3. Verify installation
 cd /path/to/app
