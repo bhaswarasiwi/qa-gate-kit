@@ -7,9 +7,9 @@ jobs:
   qa-gate:            # one aggregate job that always runs (do not path-filter a required check)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with: { fetch-depth: 0 }
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with: { node-version: 22 }
       # TODO(human): install your project dependencies here (npm ci / pip install ...).
       - name: Run gates (engine and policy are taken from the base ref)
