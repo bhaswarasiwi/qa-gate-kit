@@ -1,4 +1,4 @@
-# qa-gate-kit
+# qa-gaterail
 
 Deterministic QA gates for AI coding agents. Zero dependencies, Node 18+, language-agnostic. Model token cost for gate execution: 0 (all gates are deterministic code, not prompts).
 
