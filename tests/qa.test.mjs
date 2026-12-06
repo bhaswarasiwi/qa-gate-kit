@@ -1147,6 +1147,7 @@ test('CTX-08..11: target fallback, doc-only language, orphanAreas, and context -
   assert.equal(active.orphanAreas, undefined);
   assert.equal(active.areas.find((a) => a.id === 'ghost'), undefined);
   assert.equal(typeof active.host, 'string');
+  assert.ok(Array.isArray(active.targets));
 });
 
 test('CHK-01..04/DOC-01..02/INS-01..03/FMT-01: artifacts, grouping, C002 CI, C003, evals exclusion, doctor repair', async () => {

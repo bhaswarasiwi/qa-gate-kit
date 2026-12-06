@@ -616,9 +616,13 @@ export function contextActiveJson(ctx) {
     .filter((a) => a.active === true)
     .map((a) => ({ id: a.id, language: a.language, profile: a.profile, target: a.target }));
   const targetMap = new Map((ctx.targets ?? []).map((t) => [t.id, t]));
-  const usedTargets = {};
+  const seen = new Set();
+  const usedTargets = [];
   for (const a of activeAreas) {
-    if (a.target && targetMap.has(a.target)) usedTargets[a.target] = targetMap.get(a.target);
+    if (a.target && targetMap.has(a.target) && !seen.has(a.target)) {
+      seen.add(a.target);
+      usedTargets.push(targetMap.get(a.target));
+    }
   }
   return {
     version: ctx.version,
