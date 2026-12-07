@@ -37,6 +37,16 @@ node .qa/qa.mjs config allow-dep \
   --reason "required by legacy code, migration tracked in ISSUE-123"
 ```
 
+## Allow a non-gate CI workflow (`protectedAllow`)
+
+Core gate files (`qa.config.json`, `.qa/**`, `.github/workflows/qa-gate*.yml`) can never be unlocked, but you can allow non-gate workflows (like `ci-windows.yml`):
+
+```bash
+node .qa/qa.mjs config allow-protected \
+  --file .github/workflows/ci-windows.yml \
+  --reason "app CI workflow can be updated during build fixes"
+```
+
 ## Show current waivers
 
 ```bash

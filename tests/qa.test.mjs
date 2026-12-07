@@ -1340,3 +1340,34 @@ test('UPD-01..10: .qa/.version, cmdUpdate, pre-0.3.0 fallback, dynamic diff, bac
   const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-empty-'));
   assert.equal(qa.cmdUpdate(empty, ['--from', kitRoot]), 1);
 });
+
+test('PROT-07/CFG-07/SEC-01: protectedAllow unlocks non-gate workflows, protects core files, and security presets apply', async () => {
+  const cwd = mkRepo();
+  put(cwd, '.github/workflows/ci-windows.yml', 'name: win\n');
+  sh(cwd, 'add', '-A'); sh(cwd, 'commit', '-q', '-m', 'add-ci-win');
+
+  // Cannot allow core protected paths
+  assert.equal(qa.cmdConfig(cwd, ['allow-protected', '--file', 'qa.config.json', '--reason', 'should be rejected']), 1);
+  assert.equal(qa.cmdConfig(cwd, ['allow-protected', '--file', '.github/workflows/qa-gate.yml', '--reason', 'should be rejected']), 1);
+
+  // Can allow non-gate workflow via human CLI
+  assert.equal(qa.cmdConfig(cwd, ['allow-protected', '--file', '.github/workflows/ci-windows.yml', '--reason', 'app CI workflow maintained by agent']), 0);
+  sh(cwd, 'add', '-A'); sh(cwd, 'commit', '-q', '-m', 'allow-ci-win');
+
+  const { cfg } = qa.loadConfig(cwd);
+  assert.equal(qa.decidePreTool({ tool_name: 'Edit', tool_input: { file_path: '.github/workflows/ci-windows.yml', old_string: 'win', new_string: 'win2' } }, { cfg, scope: null, cwd }), null);
+  assert.equal(qa.decidePreTool({ tool_name: 'Edit', tool_input: { file_path: '.github/workflows/qa-gate.yml', old_string: 'a', new_string: 'b' } }, { cfg, scope: null, cwd })?.code, 'P001');
+
+  put(cwd, '.github/workflows/ci-windows.yml', 'name: win2\n');
+  const r = await qa.runCheck({ cwd, mode: 'worktree' });
+  assert.ok(!r.findings.some((f) => f.code === 'P001' && f.path === '.github/workflows/ci-windows.yml'));
+
+  // Balanced & relaxed security presets during install
+  const solo = mkRepo();
+  put(solo, '.github/workflows/ci-windows.yml', 'name: win\n');
+  qa.installForIde(solo, { force: true, security: 'relaxed' });
+  const soloCfg = JSON.parse(fs.readFileSync(path.join(solo, 'qa.config.json'), 'utf8'));
+  assert.ok(soloCfg.protectedAllow.includes('.github/workflows/ci-windows.yml'));
+  assert.equal(soloCfg.deps.minAgeDays, 0);
+  assert.equal(soloCfg.limits.maxRetries, 5);
+});

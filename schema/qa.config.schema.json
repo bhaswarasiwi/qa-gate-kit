@@ -58,6 +58,7 @@
       }
     },
     "protected": { "type": "array", "items": { "type": "string" } },
+    "protectedAllow": { "type": "array", "items": { "type": "string" } },
     "ignore": { "type": "array", "items": { "type": "string" } },
     "testGlobs": { "type": "array", "items": { "type": "string" } },
     "secretAllow": { "type": "array", "items": { "type": "string" } },

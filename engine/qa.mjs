@@ -6,6 +6,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import readline from 'node:readline';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -109,6 +110,7 @@ export const DEFAULT_CONFIG = {
     '.github/workflows/**', ...adapterProtectedGlobs(),
     'CODEOWNERS', '.github/CODEOWNERS',
   ],
+  protectedAllow: [],
   ignore: ['node_modules/**', '.qa/run/**', 'qa.config.json.bak', 'dist/**', 'build/**', 'coverage/**', '.git/**'],
   testGlobs: [
     '**/*.test.*', '**/*.spec.*', '**/__tests__/**', '**/tests/**', '**/test/**',
@@ -133,6 +135,7 @@ export function mergeConfig(user = {}) {
     context: { ...d.context, ...(user.context ?? {}) },
     limits: { ...d.limits, ...(user.limits ?? {}) },
     protected: [...new Set([...d.protected, ...(user.protected ?? [])])],
+    protectedAllow: [...new Set([...d.protectedAllow, ...(user.protectedAllow ?? [])])],
     ignore: [...new Set([...d.ignore, ...(user.ignore ?? [])])],
     testGlobs: user.testGlobs ?? d.testGlobs,
   };
@@ -174,7 +177,7 @@ export function validateConfig(cfg) {
     if (p.adapter != null && (typeof p.adapter !== 'string' || !p.adapter.trim())) errs.push(`profile "${n}": adapter must be a non-empty string`);
     if (p.ref != null && typeof p.ref !== 'string') errs.push(`profile "${n}": ref must be a string`);
   }
-  for (const k of ['protected', 'ignore', 'testGlobs', 'secretAllow', 'deps.allow']) {
+  for (const k of ['protected', 'protectedAllow', 'ignore', 'testGlobs', 'secretAllow', 'deps.allow']) {
     const key = k === 'deps.allow' ? cfg.deps?.allow : cfg[k];
     if (!isStrArr(key)) errs.push(`${k} must be a string array`);
   }
@@ -207,7 +210,7 @@ export function validateConfig(cfg) {
 
 export function validateConfigWarnings(user = {}) {
   if (!user || typeof user !== 'object' || Array.isArray(user)) return [];
-  const KNOWN_TOP = new Set(['$schema', 'version', 'base', 'context', 'areas', 'profiles', 'design', 'deps', 'limits', 'protected', 'ignore', 'testGlobs', 'secretAllow', 'transitions']);
+  const KNOWN_TOP = new Set(['$schema', 'version', 'base', 'context', 'areas', 'profiles', 'design', 'deps', 'limits', 'protected', 'protectedAllow', 'ignore', 'testGlobs', 'secretAllow', 'transitions']);
   const KNOWN_LIMITS = new Set(['maxRetries', 'hookMsgChars', 'commandTimeoutSec', 'logLines', 'maxFindingsShown', 'contextHeaderMaxChars', 'network']);
   const KNOWN_DEPS = new Set(['allow', 'minAgeDays']);
   const KNOWN_DESIGN = new Set(['tokenFiles', 'componentDirs', 'allow']);
@@ -767,12 +770,18 @@ export function contentReaders({ cwd, mode, base }) {
 }
 
 // ───────────────────────── gate: protected paths + scope ─────────────────────────
+const CORE_PROTECTED = ['qa.config.json', '.qa/**', '.github/workflows/qa-gate*.yml'];
+export const isProtectedPath = (p, cfg) => (
+  matchAny(p, cfg.protected, true)
+  && (matchAny(p, CORE_PROTECTED, true) || !matchAny(p, cfg.protectedAllow ?? [], true))
+);
+
 export function gateProtected(files, cfg, ctx) {
   const out = [];
   const isWorktree = !ctx.ci;
   for (const f of files) {
     for (const p of new Set([f.path, f.old].filter(Boolean))) {
-      if (!matchAny(p, cfg.protected, true)) continue;
+      if (!isProtectedPath(p, cfg)) continue;
       const isHumanEditable = p === 'qa.config.json' || p === '.qa/scope.json' || p === '.qa/task.json';
       if (isWorktree && isHumanEditable) {
         out.push(finding('P003', p, 'uncommitted config change; commit it or revert', null, ctx));
@@ -1615,10 +1624,12 @@ export function decidePreTool(input, { cfg, scope, cwd, gateChange = false, adap
     if (p.startsWith('..')) return null;
     // Scope and task metadata are human decisions; an agent may never widen its own scope.
     if (HUMAN_ONLY.includes(p.toLowerCase())) return deny('P002', `${p} is human-only.`);
-    if (matchAny(p, cfg.protected, true) && !gateChange) {
+    if (isProtectedPath(p, cfg) && !gateChange) {
       const hint = p === 'qa.config.json'
         ? 'Ask the human to run: node .qa/qa.mjs config allow-design|allow-secret|allow-dep'
-        : 'Ask the human to edit and commit it directly.';
+        : p.startsWith('.github/workflows/') && !matchAny(p, CORE_PROTECTED, true)
+          ? 'Ask the human to allow it via: node .qa/qa.mjs config allow-protected --file ' + p
+          : 'Ask the human to edit and commit it directly.';
       return deny('P001', `${p} is protected. ${hint}`);
     }
     if (scope && !matchAny(p, cfg.ignore) && !matchAny(p, scope.allow)) return deny('S001', `${p} is outside task scope.`);
@@ -1647,7 +1658,7 @@ export function decidePreTool(input, { cfg, scope, cwd, gateChange = false, adap
     if (!gateChange) {
       for (const g of cfg.protected) {
         const pre = literalPrefix(g);
-        if (pre && shellWritesTo(scan, pre)) return deny('P001', `shell write to protected path ${pre}.`);
+        if (pre && !matchAny(pre, cfg.protectedAllow ?? [], true) && shellWritesTo(scan, pre)) return deny('P001', `shell write to protected path ${pre}.`);
       }
     }
     for (const humanOnly of HUMAN_ONLY) {
@@ -1903,10 +1914,62 @@ function ensureLine(file, line) {
   return true;
 }
 
-export function init(cwd, { force = false, ide = 'auto', skillSrc = null } = {}) {
+export const SECURITY_PRESETS = {
+  strict: {
+    label: 'Strict (teams / CI-heavy) — all .github/workflows/** protected, maxRetries=3, minAgeDays=14',
+    apply: (cfg) => cfg,
+  },
+  balanced: {
+    label: 'Balanced (solo / app CI) — core gate files protected, non-gate workflows (.github/workflows/*.yml except qa-gate*) editable via protectedAllow',
+    apply: (cfg, cwd) => {
+      const wfDir = path.join(cwd, '.github/workflows');
+      const allow = new Set(cfg.protectedAllow ?? []);
+      try {
+        for (const f of fs.readdirSync(wfDir)) {
+          if (/\.ya?ml$/i.test(f) && !/^qa-gate/i.test(f)) allow.add(`.github/workflows/${f}`);
+        }
+      } catch { /* none */ }
+      if (allow.size) cfg.protectedAllow = [...allow];
+      return cfg;
+    },
+  },
+  relaxed: {
+    label: 'Relaxed (prototype / solo) — same core gate protection + non-gate workflows allowed, minAgeDays=0, maxRetries=5',
+    apply: (cfg, cwd) => {
+      SECURITY_PRESETS.balanced.apply(cfg, cwd);
+      cfg.deps = { ...(cfg.deps ?? {}), minAgeDays: 0 };
+      cfg.limits = { ...(cfg.limits ?? {}), maxRetries: 5 };
+      return cfg;
+    },
+  },
+};
+
+async function promptSecurityLevel() {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const ask = (q) => new Promise((res) => rl.question(q, res));
+  try {
+    process.stdout.write('\nSelect QA gate security level:\n');
+    process.stdout.write(`  1) strict   - ${SECURITY_PRESETS.strict.label}\n`);
+    process.stdout.write(`  2) balanced - ${SECURITY_PRESETS.balanced.label}\n`);
+    process.stdout.write(`  3) relaxed  - ${SECURITY_PRESETS.relaxed.label}\n`);
+    const ans = (await ask('Choice [1/2/3, default 1]: ')).trim().toLowerCase();
+    if (ans === '2' || ans === 'balanced') return 'balanced';
+    if (ans === '3' || ans === 'relaxed') return 'relaxed';
+    return 'strict';
+  } finally {
+    rl.close();
+  }
+}
+
+export function init(cwd, { force = false, ide = 'auto', skillSrc = null, security = 'strict' } = {}) {
   const did = [];
   const cfgPath = path.join(cwd, 'qa.config.json');
-  if (!fs.existsSync(cfgPath) || force) { fs.writeFileSync(cfgPath, JSON.stringify(detectConfig(cwd), null, 2) + '\n'); did.push('qa.config.json'); }
+  if (!fs.existsSync(cfgPath) || force) {
+    const preset = SECURITY_PRESETS[security] ?? SECURITY_PRESETS.strict;
+    const baseCfg = preset.apply(detectConfig(cwd), cwd);
+    fs.writeFileSync(cfgPath, JSON.stringify(baseCfg, null, 2) + '\n');
+    did.push('qa.config.json');
+  }
   if (ensureLine(path.join(cwd, '.gitignore'), '.qa/run/')) did.push('.gitignore');
   ensureLine(path.join(cwd, '.gitignore'), 'qa.config.json.bak');
   const ag = path.join(cwd, 'AGENTS.md');
@@ -1948,7 +2011,7 @@ export function writeVersionFile(cwd, { kitVersion = VERSION, adapters = [], eng
   return data;
 }
 
-export function installForIde(target, { ide = 'auto', force = false, kitRoot = null } = {}) {
+export function installForIde(target, { ide = 'auto', force = false, kitRoot = null, security = 'strict' } = {}) {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const kit = kitRoot ? path.resolve(kitRoot) : path.resolve(here, '..');
   const engineSrc = path.join(kit, 'engine/qa.mjs');
@@ -1959,9 +2022,9 @@ export function installForIde(target, { ide = 'auto', force = false, kitRoot = n
   const adaptersSrc = path.join(kit, 'engine/adapters');
   if (fs.existsSync(adaptersSrc)) fs.cpSync(adaptersSrc, path.join(target, '.qa/adapters'), { recursive: true });
   const adapters = resolveIdeSelection(target, ide).map((a) => a.id);
-  const files = ['.qa/qa.mjs', '.qa/adapters/', ...init(target, { force, ide, skillSrc }), '.qa/.version'];
+  const files = ['.qa/qa.mjs', '.qa/adapters/', ...init(target, { force, ide, skillSrc, security }), '.qa/.version'];
   writeVersionFile(target, { kitVersion: VERSION, adapters });
-  return { adapters, files };
+  return { adapters, files, security };
 }
 
 export function install(target, opts = {}) {
@@ -2054,7 +2117,7 @@ export function cmdUpdate(cwd, argv = []) {
 }
 
 // ───────────────────────── CLI ─────────────────────────
-const VALUE_FLAGS = new Set(['base', 'files', 'cwd', 'id', 'target', 'report', 'deviation', 'risk', 'phase', 'mode', 'note', 'explain', 'ide', 'file', 'code', 'reason', 'owner', 'name', 'section', 'from']);
+const VALUE_FLAGS = new Set(['base', 'files', 'cwd', 'id', 'target', 'report', 'deviation', 'risk', 'phase', 'mode', 'note', 'explain', 'ide', 'file', 'code', 'reason', 'owner', 'name', 'section', 'from', 'security']);
 
 function readRawConfig(cwd) {
   const text = readText(path.join(cwd, 'qa.config.json'));
@@ -2104,9 +2167,10 @@ export function cmdConfig(cwd, argv = []) {
     console.log(`qa.config.json (v${merged.version})`);
     console.log(`  areas:        ${Object.keys(merged.areas).join(', ') || '(none)'}`);
     console.log(`  profiles:     ${Object.keys(merged.profiles).join(', ') || '(none)'}`);
-    console.log(`  design.allow: ${(merged.design?.allow ?? []).length} entries`);
-    console.log(`  secretAllow:  ${(merged.secretAllow ?? []).length} entries`);
-    console.log(`  deps.allow:   ${(merged.deps?.allow ?? []).length} entries`);
+    console.log(`  design.allow:   ${(merged.design?.allow ?? []).length} entries`);
+    console.log(`  secretAllow:    ${(merged.secretAllow ?? []).length} entries`);
+    console.log(`  deps.allow:     ${(merged.deps?.allow ?? []).length} entries`);
+    console.log(`  protectedAllow: ${(merged.protectedAllow ?? []).length} entries`);
     return 0;
   }
 
@@ -2165,6 +2229,23 @@ export function cmdConfig(cwd, argv = []) {
     return commitWrite({ action: 'allow-dep', name, reason, ...(owner && owner !== true ? { owner } : {}) }, 'Added deps.allow entry', name);
   }
 
+  if (sub === 'allow-protected') {
+    const { file, reason, owner } = flags;
+    if (!file || file === true || !reason || reason === true) {
+      console.error('usage: config allow-protected --file <path-glob> --reason "<text>" [--owner "<text>"]');
+      return 1;
+    }
+    if (String(reason).length < 10) { console.error('reason must be at least 10 characters.'); return 1; }
+    if (matchAny(file, CORE_PROTECTED, true)) {
+      console.error(`cannot allow core protected path "${file}".`);
+      return 1;
+    }
+    cfg.protectedAllow ??= [];
+    if (cfg.protectedAllow.includes(file)) { console.log('already exists, no change'); return 0; }
+    cfg.protectedAllow.push(file);
+    return commitWrite({ action: 'allow-protected', file, reason, ...(owner && owner !== true ? { owner } : {}) }, 'Added protectedAllow entry', file);
+  }
+
   if (sub === 'remove-allow') {
     const { section, file, name, code } = flags;
     if (section === 'design' && file && file !== true) {
@@ -2179,13 +2260,19 @@ export function cmdConfig(cwd, argv = []) {
       if ((cfg.secretAllow ?? []).length === before) { console.log('no matching entry, no change'); return 0; }
       return commitWrite({ action: 'remove-allow', section, file }, 'Removed secretAllow entry', file);
     }
+    if (section === 'protected' && file && file !== true) {
+      const before = (cfg.protectedAllow ?? []).length;
+      if (cfg.protectedAllow) cfg.protectedAllow = cfg.protectedAllow.filter((f) => f !== file);
+      if ((cfg.protectedAllow ?? []).length === before) { console.log('no matching entry, no change'); return 0; }
+      return commitWrite({ action: 'remove-allow', section, file }, 'Removed protectedAllow entry', file);
+    }
     if (section === 'deps' && name && name !== true) {
       const before = (cfg.deps?.allow ?? []).length;
       if (cfg.deps?.allow) cfg.deps.allow = cfg.deps.allow.filter((n) => n !== name);
       if ((cfg.deps?.allow ?? []).length === before) { console.log('no matching entry, no change'); return 0; }
       return commitWrite({ action: 'remove-allow', section, name }, 'Removed deps.allow entry', name);
     }
-    console.error('usage: config remove-allow --section <design|secret|deps> (--file <path> | --name <pkg>) [--code <F00X>]');
+    console.error('usage: config remove-allow --section <design|secret|deps|protected> (--file <path> | --name <pkg>) [--code <F00X>]');
     return 1;
   }
 
@@ -2403,10 +2490,16 @@ export async function main(argv) {
       case 'budget': { const b = budget(cwd); out(flags.json ? JSON.stringify(b, null, 2) : `desc=${b.descChars}ch listing≈${b.listingTokens}t body≈${b.bodyTokens}t agents≈${b.agentsTokens}t refs=${JSON.stringify(b.refTokens)}`); return 0; }
       case 'init': out(init(cwd, { force: !!flags.force, ide: flags.ide ?? 'auto' }).map((d) => `wrote ${d}`).join('\n')); return 0;
       case 'install': {
-        if (!flags.target || flags.target === true) { out('usage: install --target <dir> [--ide auto|none|id1,id2]'); return 1; }
+        if (!flags.target || flags.target === true) { out('usage: install --target <dir> [--ide auto|none|id1,id2] [--security strict|balanced|relaxed]'); return 1; }
         const fmt = resolveFormat({ verbose: !!flags.verbose, json: !!flags.json });
         const targetDir = path.resolve(flags.target);
-        const result = installForIde(targetDir, { ide: flags.ide ?? 'auto', force: !!flags.force });
+        let security = typeof flags.security === 'string' && SECURITY_PRESETS[flags.security] ? flags.security : null;
+        if (!security) {
+          security = (process.stdin.isTTY && process.stdout.isTTY && !flags.yes && !flags.json)
+            ? await promptSecurityLevel()
+            : 'strict';
+        }
+        const result = installForIde(targetDir, { ide: flags.ide ?? 'auto', force: !!flags.force, security });
         writeInstallArtifact(targetDir, result);
         out(formatInstall(result, { format: fmt }));
         return 0;
