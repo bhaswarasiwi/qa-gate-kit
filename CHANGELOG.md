@@ -7,8 +7,11 @@
 - **`state.json` schema v2:** keyed by `<ide>:<sessionId>` (`{ schemaVersion: 2, sessions: {} }`). Older state files reset on first run.
 - **Hook commands include `--ide <id>`.** Legacy commands without `--ide` remain supported via `unknown:<sessionId>`.
 - **`C002` is now an error in `--ci`** ("No commands configured or run" fails CI gates).
+- **`P001` → `P003` (`warn`) for uncommitted `qa.config.json`, `.qa/scope.json`, `.qa/task.json` in worktree** (`P001` remains `error` in CI and for `.qa/qa.mjs`). `P001`/`P002` messages now point to the human CLI.
 
 ### Added
+- `qa.mjs config` CLI (`show`, `allow-design`, `allow-secret`, `allow-dep`, `remove-allow`) with atomic write, `.qa/run/qa.config.json.bak` backup, and `.qa/run/allow-audit.jsonl` audit trail. Human-only; agent blocked from calling it (`B001`).
+- `docs/human-workflow.md` for solo/non-technical users.
 - `context --active --json` for agents (active areas only, omitting `sources`, `capabilities`, `orphanAreas`, and `task.note`).
 - `.qa/run/checks/<ts>-<hash>.txt` (max 5) and `.qa/run/last-check.txt` (plain copy) on `check --run`, plus `.qa/run/last-install.json`.
 - `C003` (`gateWaivers`) explicitly excludes `.qa/` and `*.md`/`*.mdx`/`*.txt`/`*.rst`/`*.adoc`.

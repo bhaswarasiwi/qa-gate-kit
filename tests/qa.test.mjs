@@ -201,7 +201,7 @@ test('gate-change label downgrades P001 to warn (CI only)', async () => {
 
 test('gate-change label has no effect outside CI', async () => {
   const cwd = mkRepo();
-  put(cwd, 'qa.config.json', JSON.stringify(qa.detectConfig(cwd)));
+  put(cwd, '.qa/qa.mjs', '// tampered\n');
   process.env.QA_GATE_CHANGE = '1';
   try { assert.equal((await check(cwd)).findings.find((f) => f.code === 'P001').sev, 'error'); } finally { delete process.env.QA_GATE_CHANGE; }
 });
@@ -1216,4 +1216,82 @@ test('MULTI-01: state.json v2 isolates sessions by ide:sessionId', async () => {
   assert.equal(state.schemaVersion, 2);
   assert.ok(state.sessions['claude-code:s1']);
   assert.ok(state.sessions['opencode:s2']);
+});
+
+test('CFG-01..06: qa.mjs config CLI, atomic write, audit log, and agent block', () => {
+  const cwd = mkRepo();
+  const before = JSON.parse(fs.readFileSync(path.join(cwd, 'qa.config.json'), 'utf8'));
+  assert.equal(qa.cmdConfig(cwd, ['allow-design', '--file', 'apps/web/x.tsx', '--code', 'F001', '--reason', 'legacy widget needs hex', '--owner', 'a@b']), 0);
+  const after = JSON.parse(fs.readFileSync(path.join(cwd, 'qa.config.json'), 'utf8'));
+  assert.equal(after.design.allow.length, (before.design?.allow ?? []).length + 1);
+  assert.ok(!fs.existsSync(path.join(cwd, 'qa.config.json.tmp')));
+  assert.ok(fs.existsSync(path.join(cwd, '.qa/run/qa.config.json.bak')));
+  assert.ok(!fs.existsSync(path.join(cwd, 'qa.config.json.bak')));
+
+  // CFG-02: idempotent
+  assert.equal(qa.cmdConfig(cwd, ['allow-design', '--file', 'apps/web/x.tsx', '--code', 'F001', '--reason', 'legacy widget needs hex']), 0);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(cwd, 'qa.config.json'), 'utf8')).design.allow.filter((a) => a.file === 'apps/web/x.tsx').length, 1);
+
+  // allow-secret & allow-dep keep string[] schema and write audit log
+  assert.equal(qa.cmdConfig(cwd, ['allow-secret', '--file', 'apps/api/fixtures/**', '--reason', 'fake test fixture keys']), 0);
+  assert.equal(qa.cmdConfig(cwd, ['allow-dep', '--name', 'left-pad', '--reason', 'legacy requirement tracked']), 0);
+  const cfg2 = JSON.parse(fs.readFileSync(path.join(cwd, 'qa.config.json'), 'utf8'));
+  assert.deepEqual(cfg2.secretAllow, ['apps/api/fixtures/**']);
+  assert.deepEqual(cfg2.deps.allow, ['left-pad']);
+  const audit = fs.readFileSync(path.join(cwd, '.qa/run/allow-audit.jsonl'), 'utf8');
+  assert.ok(audit.includes('allow-secret') && audit.includes('allow-dep'));
+
+  // CFG-03: invalid input rejected
+  assert.equal(qa.cmdConfig(cwd, ['allow-design', '--file', 'a.tsx', '--code', 'BOGUS', '--reason', 'long enough reason']), 1);
+  assert.equal(qa.cmdConfig(cwd, ['allow-design', '--file', 'a.tsx', '--code', 'F001', '--reason', 'short']), 1);
+  assert.equal(qa.cmdConfig(cwd, ['allow-design', '--code', 'F001', '--reason', 'long enough reason']), 1);
+
+  // CFG-05: show
+  const out = [];
+  const orig = console.log;
+  console.log = (...a) => out.push(a.join(' '));
+  try { assert.equal(qa.cmdConfig(cwd, ['show']), 0); } finally { console.log = orig; }
+  assert.ok(out.join('\n').includes('design.allow:'));
+
+  // CFG-06: agent blocked from calling qa.mjs config via Bash
+  const { cfg } = qa.loadConfig(cwd);
+  for (const cmd of [
+    'node .qa/qa.mjs config allow-design --file a.tsx --code F001 --reason x',
+    'node .qa/qa.mjs config show',
+    'node .qa/qa.mjs config allow-dep --name left-pad',
+  ]) {
+    const d = qa.decidePreTool({ tool_name: 'Bash', tool_input: { command: cmd } }, { cfg, scope: null, cwd });
+    assert.equal(d?.code, 'B001', `should deny: ${cmd}`);
+  }
+});
+
+test('PROT-01..06: P003 split, CI P001, P001 CLI hint, and end-to-end human workflow', async () => {
+  const cwd = mkRepo();
+  assert.equal(qa.cmdConfig(cwd, ['allow-design', '--file', 'apps/web/src/Legacy.tsx', '--code', 'F001', '--reason', 'legacy widget needs hex', '--owner', 'human']), 0);
+
+  // PROT-01 & PROT-04: P003 warn in worktree, commands still run
+  put(cwd, 'apps/api/src/plan.ts', 'export const a = 2;\n');
+  const seen = [];
+  const r1 = await qa.runCheck({ cwd, mode: 'worktree', run: true, runner: (c) => { seen.push(c); return { code: 0, output: '' }; } });
+  assert.equal(r1.findings.find((f) => f.code === 'P003')?.sev, 'warn');
+  assert.ok(!r1.findings.some((f) => f.code === 'P001' && f.path === 'qa.config.json'));
+  assert.ok(seen.length > 0);
+
+  // PROT-05: P001 hook message points to CLI for qa.config.json
+  const d = pre(cwd, 'Edit', { file_path: 'qa.config.json', old_string: 'a', new_string: 'b' });
+  assert.equal(d.code, 'P001');
+  assert.ok(d.reason.includes('config allow-design'));
+
+  // PROT-02: CI is still P001 error
+  sh(cwd, 'add', '-A'); sh(cwd, 'commit', '-q', '-m', 'chore(qa): allow F001');
+  const r2 = await qa.runCheck({ cwd, mode: 'worktree' });
+  assert.ok(!r2.findings.some((f) => f.code === 'P003' || f.code === 'P001'));
+
+  const rCi = await qa.runCheck({ cwd, mode: 'ci', base: 'main' });
+  assert.equal(rCi.findings.find((f) => f.code === 'P001' && f.path === 'qa.config.json')?.sev, 'error');
+
+  // PROT-03: .qa/qa.mjs in worktree is still P001 error
+  put(cwd, '.qa/qa.mjs', '// tampered\n');
+  const rTamper = await qa.runCheck({ cwd, mode: 'worktree' });
+  assert.equal(rTamper.findings.find((f) => f.code === 'P001' && f.path === '.qa/qa.mjs')?.sev, 'error');
 });

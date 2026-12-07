@@ -27,6 +27,7 @@ Gates run via `node .qa/qa.mjs` and cost 0 model tokens. They exist because you 
 - `C002` or no commands ran: only static gates ran. Report "tests not run", never PASS.
 - Targets with `verification: manual` (mobile, desktop, embedded): name the manual check, never PASS. Static gates are not browser verification.
 - Engine cannot run (node missing, `MODULE_NOT_FOUND`, hook silent): say so, run from the project root once, and list what is unverified. Never substitute your own judgment for a PASS.
+- **P003 (uncommitted config change)**: warn, not error. If you see it, ask the human to commit `qa.config.json` before continuing. Do not try to commit it yourself (it is protected).
 
 ## False positives
 The scanners are heuristics. If a finding looks wrong, do not dodge it (splitting a literal, renaming, obfuscating). Report code, `file:line` and why you think it is wrong. The human decides: `design.allow` and `secretAllow` are human-owned.

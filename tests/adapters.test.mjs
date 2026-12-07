@@ -109,3 +109,11 @@ test('ADP-INT-07/MULTI-02: hookCommand includes --ide and AGENTS_BLOCK reference
   assert.ok(qa.HOOKS.PreToolUse[0].hooks[0].command.includes('--ide claude-code'));
   assert.ok(AGENTS_BLOCK.includes('.qa/run/last-check.txt'));
 });
+
+test('ADP-INT-08: AGENTS_BLOCK mentions qa.mjs config and stays within 250 token budget', () => {
+  assert.ok(AGENTS_BLOCK.includes('config'));
+  const cwd = mkDir();
+  fs.writeFileSync(path.join(cwd, 'AGENTS.md'), AGENTS_BLOCK);
+  const b = qa.budget(cwd);
+  assert.ok(b.agentsTokens > 0 && b.agentsTokens <= qa.BUDGET.agentsTokens, `agentsTokens=${b.agentsTokens}`);
+});
