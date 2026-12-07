@@ -105,7 +105,7 @@ export const DEFAULT_CONFIG = {
   version: 1,
   base: 'origin/main',
   protected: [
-    'qa.config.json', '.qa/qa.mjs', '.qa/adapters/**',
+    'qa.config.json', '.qa/qa.mjs', '.qa/.version', '.qa/adapters/**',
     '.github/workflows/**', ...adapterProtectedGlobs(),
     'CODEOWNERS', '.github/CODEOWNERS',
   ],
@@ -1465,7 +1465,7 @@ const SHELL_RULES = [
   [/\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|z)?sh\b/, 'piping a download into a shell is blocked.'],
   [/\bchmod\s+-R\s+777\b/, 'chmod -R 777 is blocked.'],
   [/\bdrop\s+(?:database|schema)\b/i, 'DROP DATABASE/SCHEMA is blocked.'],
-  [/qa\.mjs["']?\s+(?:scope\s+(?:set|clear)|task\s+(?:set|clear)|install|init|config)\b/, 'scope/task/install/init/config are human-only commands.'],
+  [/qa\.mjs["']?\s+(?:scope\s+(?:set|clear)|task\s+(?:set|clear)|install|init|config|update)\b/, 'scope/task/install/init/config/update are human-only commands.'],
 ];
 
 // ───────────────────────── shell analysis ─────────────────────────
@@ -1791,6 +1791,10 @@ export function doctor(cwd) {
   const add = (status, id, msg) => out.push({ status, id, msg });
   const loaded = loadConfig(cwd);
   const { errors } = loaded;
+  const verInfo = readVersionFile(cwd);
+  if (!verInfo) add('warn', 'version', 'missing .qa/.version (run update or install)');
+  else if (verInfo.kitVersion !== VERSION) add('warn', 'version', `installed v${verInfo.kitVersion}, engine v${VERSION} (run update)`);
+  else add('ok', 'version', `v${verInfo.kitVersion}`);
   const hasCfg = fs.existsSync(path.join(cwd, 'qa.config.json'));
   add(hasCfg && !errors.length ? 'ok' : 'FAIL', 'config', hasCfg ? (errors.join('; ') || 'qa.config.json valid') : 'qa.config.json missing (run init)');
 
@@ -1929,17 +1933,34 @@ export function init(cwd, { force = false, ide = 'auto', skillSrc = null } = {})
   return did;
 }
 
-export function installForIde(target, { ide = 'auto', force = false } = {}) {
+const versionPath = (cwd) => path.join(cwd, '.qa/.version');
+
+export function readVersionFile(cwd) {
+  const v = readJson(versionPath(cwd));
+  return v && typeof v.kitVersion === 'string' ? v : null;
+}
+
+export function writeVersionFile(cwd, { kitVersion = VERSION, adapters = [], engineHash = null } = {}) {
+  fs.mkdirSync(path.join(cwd, '.qa'), { recursive: true });
+  const hash = engineHash ?? sha1(readText(path.join(cwd, '.qa/qa.mjs')) ?? '');
+  const data = { schema: 1, kitVersion, adapters, engineHash: hash, installedAt: new Date().toISOString() };
+  fs.writeFileSync(versionPath(cwd), JSON.stringify(data, null, 2) + '\n');
+  return data;
+}
+
+export function installForIde(target, { ide = 'auto', force = false, kitRoot = null } = {}) {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const kit = path.resolve(here, '..');
+  const kit = kitRoot ? path.resolve(kitRoot) : path.resolve(here, '..');
+  const engineSrc = path.join(kit, 'engine/qa.mjs');
   const skillSrc = path.join(kit, 'skill/qa-gate');
   if (!fs.existsSync(skillSrc)) throw new Error('install must run from the kit (skill/qa-gate not found next to engine/).');
   fs.mkdirSync(path.join(target, '.qa'), { recursive: true });
-  fs.copyFileSync(fileURLToPath(import.meta.url), path.join(target, '.qa/qa.mjs'));
-  const adaptersSrc = path.join(here, 'adapters');
+  fs.copyFileSync(fs.existsSync(engineSrc) ? engineSrc : fileURLToPath(import.meta.url), path.join(target, '.qa/qa.mjs'));
+  const adaptersSrc = path.join(kit, 'engine/adapters');
   if (fs.existsSync(adaptersSrc)) fs.cpSync(adaptersSrc, path.join(target, '.qa/adapters'), { recursive: true });
   const adapters = resolveIdeSelection(target, ide).map((a) => a.id);
-  const files = ['.qa/qa.mjs', '.qa/adapters/', ...init(target, { force, ide, skillSrc })];
+  const files = ['.qa/qa.mjs', '.qa/adapters/', ...init(target, { force, ide, skillSrc }), '.qa/.version'];
+  writeVersionFile(target, { kitVersion: VERSION, adapters });
   return { adapters, files };
 }
 
@@ -1947,8 +1968,93 @@ export function install(target, opts = {}) {
   return installForIde(target, opts).files;
 }
 
+function computeUpdateDiff(cwd, kitPath, adapters = []) {
+  const out = [];
+  const walk = (relDir, mapTarget) => {
+    const srcDir = path.join(kitPath, relDir);
+    if (!fs.existsSync(srcDir)) return;
+    for (const ent of fs.readdirSync(srcDir, { withFileTypes: true })) {
+      const childRel = `${relDir}/${ent.name}`;
+      if (ent.isDirectory()) {
+        if (relDir.startsWith('skill/qa-gate') && ent.name === 'evals') continue;
+        walk(childRel, mapTarget);
+        continue;
+      }
+      const targetRel = mapTarget(childRel);
+      if (!targetRel) continue;
+      const targetAbs = path.join(cwd, targetRel);
+      const sourceHash = sha1(readText(path.join(kitPath, childRel)) ?? '');
+      const targetHash = fs.existsSync(targetAbs) ? sha1(readText(targetAbs) ?? '') : null;
+      if (targetHash !== sourceHash) out.push({ path: targetRel, status: targetHash === null ? 'A' : 'M' });
+    }
+  };
+  walk('engine', (r) => (r.startsWith('engine/') ? `.qa/${r.slice('engine/'.length)}` : null));
+  for (const ad of adapters) {
+    if (!ad.skillDir) continue;
+    walk('skill/qa-gate', (r) => `${ad.skillDir}/${r.slice('skill/qa-gate/'.length)}`);
+  }
+  return out;
+}
+
+function backupFiles(cwd, backupDir, relPaths) {
+  const written = [];
+  for (const rel of relPaths) {
+    const src = path.join(cwd, rel);
+    if (!fs.existsSync(src)) continue;
+    const dst = path.join(backupDir, rel);
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    if (fs.statSync(src).isDirectory()) fs.cpSync(src, dst, { recursive: true });
+    else fs.copyFileSync(src, dst);
+    written.push(rel);
+  }
+  return written;
+}
+
+/** Human-only CLI subcommand: `node .qa/qa.mjs update --from <kitPath> [--dry-run] [--force] [--ide <...>]`. */
+export function cmdUpdate(cwd, argv = []) {
+  const { flags } = parseArgs(argv);
+  const from = flags.from && flags.from !== true ? path.resolve(cwd, String(flags.from)) : null;
+  if (!from || !fs.existsSync(path.join(from, 'engine/qa.mjs'))) {
+    console.error('usage: update --from <kit-dir> [--dry-run] [--force] [--ide auto|none|id1,id2]');
+    return 1;
+  }
+  const installed = readVersionFile(cwd) ?? (fs.existsSync(path.join(cwd, '.qa/qa.mjs'))
+    ? { kitVersion: '0.0.0', adapters: [], engineHash: null }
+    : null);
+  if (!installed) {
+    console.error('not installed in this repo; run install first');
+    return 1;
+  }
+  let force = !!flags.force;
+  if (installed.kitVersion === '0.0.0') {
+    console.warn('warn: no .qa/.version found; assuming pre-0.3.0 upgrade');
+    force = true;
+  }
+  const ideFlag = flags.ide ?? (installed.adapters?.length ? installed.adapters.join(',') : 'auto');
+  const adapters = resolveIdeSelection(cwd, ideFlag);
+  const diff = computeUpdateDiff(cwd, from, adapters);
+  if (!diff.length && !force && installed.kitVersion === VERSION) {
+    console.log(`qa-gate: already up to date (v${VERSION})`);
+    return 0;
+  }
+  if (flags['dry-run']) {
+    console.log(`qa-gate update dry-run (from v${installed.kitVersion} -> v${VERSION}):`);
+    for (const d of diff) console.log(`  ${d.status} ${d.path}`);
+    if (!diff.length) console.log('  (no file changes)');
+    return 0;
+  }
+  const ts = checkTimestamp();
+  const backupRel = `${RUN_DIR}/backup-${ts}`;
+  const toBackup = ['.qa/qa.mjs', '.qa/.version', '.qa/adapters', 'AGENTS.md', ...adapters.map((a) => a.skillDir).filter(Boolean)];
+  const backed = backupFiles(cwd, path.join(cwd, backupRel), toBackup);
+  console.log(`Backup: ${backupRel}/ (${backed.length} entries)`);
+  const res = installForIde(cwd, { ide: ideFlag, force: false, kitRoot: from });
+  console.log(`Updated qa-gate to v${VERSION} (${res.adapters.join(', ') || 'none'}; ${diff.length} changed files).`);
+  return 0;
+}
+
 // ───────────────────────── CLI ─────────────────────────
-const VALUE_FLAGS = new Set(['base', 'files', 'cwd', 'id', 'target', 'report', 'deviation', 'risk', 'phase', 'mode', 'note', 'explain', 'ide', 'file', 'code', 'reason', 'owner', 'name', 'section']);
+const VALUE_FLAGS = new Set(['base', 'files', 'cwd', 'id', 'target', 'report', 'deviation', 'risk', 'phase', 'mode', 'note', 'explain', 'ide', 'file', 'code', 'reason', 'owner', 'name', 'section', 'from']);
 
 function readRawConfig(cwd) {
   const text = readText(path.join(cwd, 'qa.config.json'));
@@ -2188,6 +2294,7 @@ const HELP = `qa-gate ${VERSION}
   task set --id <id> [--phase p] [--mode m] [--risk r] [--note t] | show | clear   (human-only)
   scope set <globs...> | show | clear     (human-only)
   config show | allow-design | allow-secret | allow-dep | remove-allow             (human-only)
+  update --from <kit-dir> [--dry-run] [--force] [--ide auto|none|id1,id2]        (human-only)
   phase report --id <id> [--deviation t] [--risk t] | phase gate [--base REF]
   doctor [--verbose] [--json] | budget [--json]
   init [--force] [--ide auto|none|id1,id2] | install --target <dir> [--ide auto|none|id1,id2] [--verbose] [--json]
@@ -2272,6 +2379,7 @@ export async function main(argv) {
         return 0;
       }
       case 'config': return cmdConfig(cwd, argv.slice(1));
+      case 'update': return cmdUpdate(cwd, argv.slice(1));
       case 'phase': {
         const { cfg } = loadConfig(cwd);
         if (pos[1] === 'report') {

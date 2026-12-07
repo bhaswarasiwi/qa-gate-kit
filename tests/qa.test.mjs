@@ -1173,8 +1173,9 @@ test('CHK-01..04/DOC-01..02/INS-01..03/FMT-01: artifacts, grouping, C002 CI, C00
   const insOut = qa.formatInstall({ adapters: ['claude-code'], files: ['a', 'b'] }, { format: 'agent' });
   assert.ok(insOut.includes('git add -A') && insOut.split('\n').length <= 5);
 
-  // INS-02: evals/ excluded from installed skill
+  // INS-02: evals/ excluded from installed skill and .qa/.version created
   assert.equal(fs.existsSync(path.join(cwd, '.claude/skills/qa-gate/evals')), false);
+  assert.ok(fs.existsSync(path.join(cwd, '.qa/.version')));
 
   // CHK-04: C003 excludes .qa/ and *.md
   put(cwd, '.qa/qa.mjs', '// qa-ignore\n');
@@ -1294,4 +1295,48 @@ test('PROT-01..06: P003 split, CI P001, P001 CLI hint, and end-to-end human work
   put(cwd, '.qa/qa.mjs', '// tampered\n');
   const rTamper = await qa.runCheck({ cwd, mode: 'worktree' });
   assert.equal(rTamper.findings.find((f) => f.code === 'P001' && f.path === '.qa/qa.mjs')?.sev, 'error');
+});
+
+test('UPD-01..10: .qa/.version, cmdUpdate, pre-0.3.0 fallback, dynamic diff, backup, doctor version, and agent block', () => {
+  const cwd = mkRepo();
+  const kitRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+  // UPD-01 & UPD-10: install writes .qa/.version and doctor version row is ok
+  const ver = qa.readVersionFile(cwd);
+  assert.equal(ver.kitVersion, qa.VERSION);
+  assert.ok(Array.isArray(ver.adapters));
+  const docRows = qa.doctor(cwd);
+  assert.deepEqual(docRows.filter((r) => r.status === 'FAIL'), []);
+  assert.equal(docRows.find((r) => r.id === 'version')?.status, 'ok');
+
+  // UPD-02: dry-run detects modified engine without writing backup
+  put(cwd, '.qa/qa.mjs', '// stale engine\n');
+  assert.equal(qa.cmdUpdate(cwd, ['--from', kitRoot, '--dry-run']), 0);
+  assert.equal(fs.readdirSync(path.join(cwd, '.qa/run')).filter((n) => n.startsWith('backup-')).length, 0);
+
+  // UPD-03: update restores engine, creates backup, preserves qa.config.json
+  const cfgBefore = fs.readFileSync(path.join(cwd, 'qa.config.json'), 'utf8');
+  assert.equal(qa.cmdUpdate(cwd, ['--from', kitRoot]), 0);
+  assert.ok(fs.readdirSync(path.join(cwd, '.qa/run')).some((n) => n.startsWith('backup-')));
+  assert.equal(fs.readFileSync(path.join(cwd, 'qa.config.json'), 'utf8'), cfgBefore);
+  assert.notEqual(fs.readFileSync(path.join(cwd, '.qa/qa.mjs'), 'utf8'), '// stale engine\n');
+
+  // UPD-04: pre-0.3.0 repo without .qa/.version falls back to 0.0.0 and upgrades cleanly
+  fs.rmSync(path.join(cwd, '.qa/.version'));
+  assert.equal(qa.doctor(cwd).find((r) => r.id === 'version')?.status, 'warn');
+  assert.equal(qa.cmdUpdate(cwd, ['--from', kitRoot]), 0);
+  assert.equal(qa.readVersionFile(cwd)?.kitVersion, qa.VERSION);
+
+  // UPD-08: version mismatch triggers warn in doctor
+  qa.writeVersionFile(cwd, { kitVersion: '0.1.0', adapters: ['claude-code'] });
+  assert.equal(qa.doctor(cwd).find((r) => r.id === 'version')?.status, 'warn');
+
+  // UPD-09: agent blocked from calling qa.mjs update via Bash
+  const { cfg } = qa.loadConfig(cwd);
+  const d = qa.decidePreTool({ tool_name: 'Bash', tool_input: { command: 'node .qa/qa.mjs update --from ../kit' } }, { cfg, scope: null, cwd });
+  assert.equal(d?.code, 'B001');
+
+  // Not installed repo fails cleanly
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-empty-'));
+  assert.equal(qa.cmdUpdate(empty, ['--from', kitRoot]), 1);
 });

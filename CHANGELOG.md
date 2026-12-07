@@ -7,9 +7,13 @@
 - **`state.json` schema v2:** keyed by `<ide>:<sessionId>` (`{ schemaVersion: 2, sessions: {} }`). Older state files reset on first run.
 - **Hook commands include `--ide <id>`.** Legacy commands without `--ide` remain supported via `unknown:<sessionId>`.
 - **`C002` is now an error in `--ci`** ("No commands configured or run" fails CI gates).
+- **`.qa/.version` added:** `install` writes `.qa/.version`; `update` reads it (or falls back to `0.0.0` with a warning when upgrading pre-0.3.0 repos).
 - **`P001` → `P003` (`warn`) for uncommitted `qa.config.json`, `.qa/scope.json`, `.qa/task.json` in worktree** (`P001` remains `error` in CI and for `.qa/qa.mjs`). `P001`/`P002` messages now point to the human CLI.
 
 ### Added
+- `qa.mjs update --from <kit>` (`--dry-run`, `--force`, `--ide`) with dynamic `engine/` + `skill/` diffing and automatic backup to `.qa/run/backup-<ts>/`. Human-only (`B001` blocks agents).
+- `doctor` `version` row checking `.qa/.version` against `engine.VERSION`.
+- `docs/upgrade.md` documenting both `0.2.0 → 0.3.0` and `0.3.0+` upgrade paths.
 - `qa.mjs config` CLI (`show`, `allow-design`, `allow-secret`, `allow-dep`, `remove-allow`) with atomic write, `.qa/run/qa.config.json.bak` backup, and `.qa/run/allow-audit.jsonl` audit trail. Human-only; agent blocked from calling it (`B001`).
 - `docs/human-workflow.md` for solo/non-technical users.
 - `context --active --json` for agents (active areas only, omitting `sources`, `capabilities`, `orphanAreas`, and `task.note`).
